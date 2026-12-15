@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send } from 'lucide-react';
 import { useThreadMessages } from '../../hooks/useFirestoreData';
 import { sendThreadMessage } from '../../services/firestoreService';
+import type { ChatMessageDoc } from '../../types';
 import { formatTimestamp } from '../../utils/format';
 
 export function ThreadChatPanel({
   parentCollection,
   parentId,
+  threadOwnerUid,
+  fallbackMessages,
   currentUserId,
   currentUserName,
   currentRole,
@@ -16,6 +19,8 @@ export function ThreadChatPanel({
 }: {
   parentCollection: 'id_sell_requests' | 'id_inquiries';
   parentId: string;
+  threadOwnerUid?: string;
+  fallbackMessages?: ChatMessageDoc[];
   currentUserId: string;
   currentUserName: string;
   currentRole: 'customer' | 'admin';
@@ -23,7 +28,7 @@ export function ThreadChatPanel({
   title?: string;
   onToast?: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const messages = useThreadMessages(parentCollection, parentId);
+  const messages = useThreadMessages(parentCollection, parentId, fallbackMessages);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -41,6 +46,7 @@ export function ThreadChatPanel({
       await sendThreadMessage({
         parentCollection,
         parentId,
+        threadOwnerUid,
         senderId: currentUserId,
         senderName: currentUserName,
         senderRole: currentRole,

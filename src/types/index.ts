@@ -251,6 +251,7 @@ export interface IdSellSubmission {
   status: 'pending' | 'approved' | 'rejected';
   adminNote?: string | null;
   publishedListingId?: string | null;
+  storageMode?: 'primary' | 'inquiry_fallback';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

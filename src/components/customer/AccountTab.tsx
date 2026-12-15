@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { signOut, type User } from 'firebase/auth';
 import {
   BadgeCheck,
@@ -33,6 +33,13 @@ export function AccountTab({
 }) {
   const [phoneDraft, setPhoneDraft] = useState(userProfile?.phone || user.phoneNumber || '');
   const [savingPhone, setSavingPhone] = useState(false);
+
+  useEffect(() => {
+    const incoming = userProfile?.phone || user.phoneNumber || '';
+    if (incoming && !phoneDraft) {
+      setPhoneDraft(incoming);
+    }
+  }, [userProfile?.phone, user.phoneNumber]);
 
   const supportPin = user.uid.slice(0, 6).toUpperCase();
   const validOrders = myOrders.filter((o) => o.status !== 'cancel');

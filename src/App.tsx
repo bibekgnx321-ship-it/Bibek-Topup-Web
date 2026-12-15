@@ -113,6 +113,9 @@ export default function App() {
           unpinCodes={adminData.unpinCodes}
           allInquiries={adminData.allInquiries}
           allIdSellRequests={adminData.allIdSellRequests}
+          fallbackSellAttachmentsByRequest={adminData.fallbackSellAttachmentsByRequest}
+          fallbackMessagesByThread={adminData.allFallbackMessagesByThread}
+          idSellRulesMissing={adminData.idSellRulesMissing}
           mediaUploads={adminData.mediaUploads}
           onExitAdmin={() => setViewMode('customer')}
           onToast={pushToast}
@@ -135,6 +138,7 @@ export default function App() {
           myDeposits={customerData.myDeposits}
           myIdInquiries={customerData.myIdInquiries}
           myIdSellRequests={customerData.myIdSellRequests}
+          fallbackMessagesByThread={customerData.myFallbackMessagesByThread}
           activeTab={activeTab}
           subview={subview}
           pendingUploadOrderId={pendingUploadOrderId}

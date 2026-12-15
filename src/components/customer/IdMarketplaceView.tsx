@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -22,6 +22,7 @@ import {
   submitIdInquiry,
 } from '../../services/firestoreService';
 import type {
+  ChatMessageDoc,
   GameIdListing,
   IdInquiryDoc,
   IdSellSubmission,
@@ -42,6 +43,7 @@ export function IdMarketplaceView({
   gameIds,
   myInquiries,
   mySellRequests,
+  fallbackMessagesByThread,
   user,
   userProfile,
   onBack,
@@ -50,6 +52,7 @@ export function IdMarketplaceView({
   gameIds: GameIdListing[];
   myInquiries: IdInquiryDoc[];
   mySellRequests: IdSellSubmission[];
+  fallbackMessagesByThread: Record<string, ChatMessageDoc[]>;
   user: User;
   userProfile: UserProfile | null;
   onBack: () => void;
@@ -92,6 +95,13 @@ export function IdMarketplaceView({
     id: string;
     title: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (userProfile?.phone) {
+      if (!contactInfo) setContactInfo(userProfile.phone);
+      if (!sellContact) setSellContact(userProfile.phone);
+    }
+  }, [userProfile?.phone]);
 
   const filteredListings = gameIds.filter((g) =>
     filterStatus === 'all' ? true : g.status === filterStatus
@@ -207,23 +217,38 @@ export function IdMarketplaceView({
 
   const handleSubmitSellRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    const asking = Number(sellAskingPrice);
+    const last = Number(sellLastPrice);
+    if (!Number.isFinite(asking) || asking < 50) {
+      onToast('error', 'Preferred rate must be at least NPR 50.');
+      return;
+    }
+    if (!Number.isFinite(last) || last < 50 || last > asking) {
+      onToast('error', 'Last price must be at least NPR 50 and <= your preferred rate.');
+      return;
+    }
     if (!gmailBindShot) {
       onToast('error', 'Please upload your Gmail bind proof screenshot.');
       return;
     }
+    if (idShots.length === 0) {
+      onToast('error', 'Please upload at least 1 Free Fire ID screenshot.');
+      return;
+    }
+    const submittedTitle = sellTitle.trim();
     setSellSubmitting(true);
     try {
-      const reqId = await submitCustomerIdSellRequest({
+      const { id: reqId, storageMode } = await submitCustomerIdSellRequest({
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
         userEmail: userProfile?.email || user.email || '',
         contactInfo: sellContact,
         gameName: sellGameName,
-        title: sellTitle,
+        title: submittedTitle,
         rank: sellRank,
         level: sellLevel,
-        askingPrice: Number(sellAskingPrice),
-        lastPrice: Number(sellLastPrice),
+        askingPrice: asking,
+        lastPrice: last,
         gmailBound: sellGmailBound,
         gmailBindNote: sellGmailNote,
         description: sellDescription,
@@ -243,9 +268,9 @@ export function IdMarketplaceView({
       setSectionTab('sell');
       onToast('success', 'Your Free Fire ID submission was sent to Admin for review!');
       setChatTarget({
-        collection: 'id_sell_requests',
+        collection: storageMode === 'inquiry_fallback' ? 'id_inquiries' : 'id_sell_requests',
         id: reqId,
-        title: `Sell Request · ${sellTitle}`,
+        title: `Sell Request · ${submittedTitle}`,
       });
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Submission failed.');
@@ -523,7 +548,10 @@ export function IdMarketplaceView({
                       type="button"
                       onClick={() =>
                         setChatTarget({
-                          collection: 'id_sell_requests',
+                          collection:
+                            req.storageMode === 'inquiry_fallback'
+                              ? 'id_inquiries'
+                              : 'id_sell_requests',
                           id: req.id,
                           title: `${req.title} · Chat with Admin`,
                         })
@@ -743,6 +771,13 @@ export function IdMarketplaceView({
                   <span className="text-[11px] text-[#475569] mt-1 block">
                     Lowest price you can accept to close the deal
                   </span>
+                  {sellAskingPrice &&
+                    sellLastPrice &&
+                    Number(sellLastPrice) > Number(sellAskingPrice) && (
+                      <span className="text-[11px] font-semibold text-[#E11D48] mt-1 block">
+                        Last price cannot be higher than your preferred rate.
+                      </span>
+                    )}
                 </div>
               </div>
 
@@ -847,7 +882,7 @@ export function IdMarketplaceView({
                   3. ID Showcase Video (Optional — Paste Link or Upload Small Clip &le; 650 KB)
                 </label>
                 <input
-                  type="url"
+                  type="text"
                   value={sellVideoUrl}
                   onChange={(e) => setSellVideoUrl(e.target.value)}
                   placeholder="Paste Google Drive / YouTube / MP4 video link..."
@@ -1153,6 +1188,8 @@ export function IdMarketplaceView({
               <ThreadChatPanel
                 parentCollection={chatTarget.collection}
                 parentId={chatTarget.id}
+                threadOwnerUid={user.uid}
+                fallbackMessages={fallbackMessagesByThread[chatTarget.id]}
                 currentUserId={user.uid}
                 currentUserName={userProfile?.name || user.displayName || 'Customer'}
                 currentRole="customer"

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
@@ -9,6 +9,14 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db } from '../config/firebase';
+import {
+  CHAT_MSG_LISTING_PREFIX,
+  ID_SELL_LISTING_MARKER,
+  ID_SELL_TRX_PREFIX,
+  isPermissionDeniedError,
+  parseFallbackEmbeddedReplies,
+  parseFallbackIdSellInquiry,
+} from '../services/firestoreService';
 import type {
   AdminPaymentNumbers,
   BannerDoc,
@@ -55,6 +63,77 @@ export const DEFAULT_PAYMENT_NUMBERS: AdminPaymentNumbers = {
   khalti: '',
   imepay: '',
 };
+
+function stripEmbeddedReplies(raw: string): string {
+  return raw.replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '').trim();
+}
+
+function parseInquiryBucket(
+  docs: Array<{ id: string; data: () => Record<string, unknown> }>
+): {
+  inquiries: IdInquiryDoc[];
+  sellRequests: IdSellSubmission[];
+  messagesByThread: Record<string, ChatMessageDoc[]>;
+} {
+  const inquiries: IdInquiryDoc[] = [];
+  const sellRequests: IdSellSubmission[] = [];
+  const messagesByThread: Record<string, ChatMessageDoc[]> = {};
+
+  const pushMsg = (threadId: string, msg: ChatMessageDoc) => {
+    if (!messagesByThread[threadId]) messagesByThread[threadId] = [];
+    messagesByThread[threadId].push(msg);
+  };
+
+  for (const d of docs) {
+    const raw = d.data();
+    const listingId = String(raw.listingId || '');
+
+    if (listingId === ID_SELL_LISTING_MARKER) {
+      const parsed = parseFallbackIdSellInquiry(d.id, raw);
+      if (parsed) {
+        sellRequests.push(parsed);
+      }
+      const embedded = parseFallbackEmbeddedReplies(d.id, String(raw.message || ''));
+      for (const m of embedded) pushMsg(d.id, m);
+      continue;
+    }
+
+    if (listingId.startsWith(CHAT_MSG_LISTING_PREFIX)) {
+      const threadId = listingId.slice(CHAT_MSG_LISTING_PREFIX.length);
+      const titleParts = String(raw.listingTitle || '').split(':');
+      const role = titleParts[0] === 'admin' ? 'admin' : 'customer';
+      const senderName =
+        titleParts.slice(1).join(':') || String(raw.userName || (role === 'admin' ? 'Admin' : 'Customer'));
+      pushMsg(threadId, {
+        id: d.id,
+        senderId: String(raw.contactInfo || raw.userId || ''),
+        senderName,
+        senderRole: role,
+        text: String(raw.message || ''),
+        createdAt: (raw.createdAt as ChatMessageDoc['createdAt']) ?? null,
+      });
+      continue;
+    }
+
+    const rawMessage = String(raw.message || '');
+    const embedded = parseFallbackEmbeddedReplies(d.id, rawMessage);
+    for (const m of embedded) pushMsg(d.id, m);
+
+    inquiries.push({
+      id: d.id,
+      ...(raw as Omit<IdInquiryDoc, 'id'>),
+      message: stripEmbeddedReplies(rawMessage),
+    });
+  }
+
+  for (const key of Object.keys(messagesByThread)) {
+    messagesByThread[key].sort(
+      (a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0)
+    );
+  }
+
+  return { inquiries, sellRequests, messagesByThread };
+}
 
 export function usePublicStoreData(user: User | null) {
   const [settings, setSettings] = useState<GeneralSettings>(DEFAULT_GENERAL_SETTINGS);
@@ -242,7 +321,11 @@ export function useCustomerData(user: User | null) {
   const [myOrders, setMyOrders] = useState<OrderDoc[]>([]);
   const [myDeposits, setMyDeposits] = useState<DepositDoc[]>([]);
   const [myIdInquiries, setMyIdInquiries] = useState<IdInquiryDoc[]>([]);
-  const [myIdSellRequests, setMyIdSellRequests] = useState<IdSellSubmission[]>([]);
+  const [primarySellRequests, setPrimarySellRequests] = useState<IdSellSubmission[]>([]);
+  const [fallbackSellRequests, setFallbackSellRequests] = useState<IdSellSubmission[]>([]);
+  const [myFallbackMessagesByThread, setMyFallbackMessagesByThread] = useState<
+    Record<string, ChatMessageDoc[]>
+  >({});
 
   useEffect(() => {
     if (!db || !user) {
@@ -250,7 +333,9 @@ export function useCustomerData(user: User | null) {
       setMyOrders([]);
       setMyDeposits([]);
       setMyIdInquiries([]);
-      setMyIdSellRequests([]);
+      setPrimarySellRequests([]);
+      setFallbackSellRequests([]);
+      setMyFallbackMessagesByThread({});
       return;
     }
 
@@ -312,12 +397,16 @@ export function useCustomerData(user: User | null) {
       onSnapshot(
         query(collection(db, 'id_inquiries'), where('userId', '==', user.uid)),
         (snap) => {
-          const list = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<IdInquiryDoc, 'id'>),
-          }));
-          list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-          setMyIdInquiries(list);
+          const bucket = parseInquiryBucket(snap.docs);
+          bucket.inquiries.sort(
+            (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
+          );
+          bucket.sellRequests.sort(
+            (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
+          );
+          setMyIdInquiries(bucket.inquiries);
+          setFallbackSellRequests(bucket.sellRequests);
+          setMyFallbackMessagesByThread(bucket.messagesByThread);
         },
         () => {}
       )
@@ -330,18 +419,34 @@ export function useCustomerData(user: User | null) {
           const list = snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<IdSellSubmission, 'id'>),
+            storageMode: 'primary' as const,
           }));
           list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-          setMyIdSellRequests(list);
+          setPrimarySellRequests(list);
         },
-        () => {}
+        () => {
+          setPrimarySellRequests([]);
+        }
       )
     );
 
     return () => unsubs.forEach((u) => u());
   }, [user]);
 
-  return { userProfile, myOrders, myDeposits, myIdInquiries, myIdSellRequests };
+  const myIdSellRequests = useMemo(() => {
+    const merged = [...primarySellRequests, ...fallbackSellRequests];
+    merged.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+    return merged;
+  }, [primarySellRequests, fallbackSellRequests]);
+
+  return {
+    userProfile,
+    myOrders,
+    myDeposits,
+    myIdInquiries,
+    myIdSellRequests,
+    myFallbackMessagesByThread,
+  };
 }
 
 export function useServiceProducts(serviceId: string | null | undefined) {
@@ -419,9 +524,17 @@ export function useAdminData(enabled: boolean) {
   const [allDeposits, setAllDeposits] = useState<DepositDoc[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [paymentScreenshots, setPaymentScreenshots] = useState<PaymentScreenshotDoc[]>([]);
+  const [fallbackSellAttachmentsByRequest, setFallbackSellAttachmentsByRequest] = useState<
+    Record<string, IdSellAttachment[]>
+  >({});
   const [unpinCodes, setUnpinCodes] = useState<UnpinCodeDoc[]>([]);
   const [allInquiries, setAllInquiries] = useState<IdInquiryDoc[]>([]);
-  const [allIdSellRequests, setAllIdSellRequests] = useState<IdSellSubmission[]>([]);
+  const [primaryIdSellRequests, setPrimaryIdSellRequests] = useState<IdSellSubmission[]>([]);
+  const [fallbackIdSellRequests, setFallbackIdSellRequests] = useState<IdSellSubmission[]>([]);
+  const [allFallbackMessagesByThread, setAllFallbackMessagesByThread] = useState<
+    Record<string, ChatMessageDoc[]>
+  >({});
+  const [idSellRulesMissing, setIdSellRulesMissing] = useState(false);
   const [mediaUploads, setMediaUploads] = useState<MediaUploadDoc[]>([]);
 
   useEffect(() => {
@@ -430,9 +543,13 @@ export function useAdminData(enabled: boolean) {
       setAllDeposits([]);
       setAllUsers([]);
       setPaymentScreenshots([]);
+      setFallbackSellAttachmentsByRequest({});
       setUnpinCodes([]);
       setAllInquiries([]);
-      setAllIdSellRequests([]);
+      setPrimaryIdSellRequests([]);
+      setFallbackIdSellRequests([]);
+      setAllFallbackMessagesByThread({});
+      setIdSellRulesMissing(false);
       setMediaUploads([]);
       return;
     }
@@ -494,12 +611,41 @@ export function useAdminData(enabled: boolean) {
       onSnapshot(
         query(collection(db, 'payment_screenshots'), orderBy('createdAt', 'desc')),
         (snap) => {
-          setPaymentScreenshots(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<PaymentScreenshotDoc, 'id'>),
-            }))
-          );
+          const regularProofs: PaymentScreenshotDoc[] = [];
+          const sellAttachments: Record<string, IdSellAttachment[]> = {};
+
+          for (const d of snap.docs) {
+            const raw = d.data() as Omit<PaymentScreenshotDoc, 'id'>;
+            const trx = String(raw.trxId || '');
+            if (trx.startsWith(ID_SELL_TRX_PREFIX)) {
+              const reqId = String(raw.orderId || raw.depositId || '');
+              if (reqId) {
+                if (!sellAttachments[reqId]) sellAttachments[reqId] = [];
+                const prod = String(raw.productName || 'id_screenshot');
+                const kind: IdSellAttachment['kind'] =
+                  prod === 'gmail_bind' || prod === 'id_video' ? prod : 'id_screenshot';
+                sellAttachments[reqId].push({
+                  id: d.id,
+                  kind,
+                  mimeType: String(raw.mimeType || 'image/jpeg'),
+                  sizeBytes: Number(raw.sizeBytes || 0),
+                  mediaBlob: raw.screenshotBlob,
+                  createdAt: raw.createdAt,
+                });
+              }
+            } else {
+              regularProofs.push({ id: d.id, ...raw });
+            }
+          }
+
+          for (const key of Object.keys(sellAttachments)) {
+            sellAttachments[key].sort(
+              (a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0)
+            );
+          }
+
+          setPaymentScreenshots(regularProofs);
+          setFallbackSellAttachmentsByRequest(sellAttachments);
         },
         () => {}
       )
@@ -525,12 +671,10 @@ export function useAdminData(enabled: boolean) {
       onSnapshot(
         query(collection(db, 'id_inquiries'), orderBy('createdAt', 'desc')),
         (snap) => {
-          setAllInquiries(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<IdInquiryDoc, 'id'>),
-            }))
-          );
+          const bucket = parseInquiryBucket(snap.docs);
+          setAllInquiries(bucket.inquiries);
+          setFallbackIdSellRequests(bucket.sellRequests);
+          setAllFallbackMessagesByThread(bucket.messagesByThread);
         },
         () => {}
       )
@@ -555,46 +699,67 @@ export function useAdminData(enabled: boolean) {
       onSnapshot(
         query(collection(db, 'id_sell_requests'), orderBy('createdAt', 'desc')),
         (snap) => {
-          setAllIdSellRequests(
+          setIdSellRulesMissing(false);
+          setPrimaryIdSellRequests(
             snap.docs.map((d) => ({
               id: d.id,
               ...(d.data() as Omit<IdSellSubmission, 'id'>),
+              storageMode: 'primary' as const,
             }))
           );
         },
-        () => {}
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            setIdSellRulesMissing(true);
+          }
+          setPrimaryIdSellRequests([]);
+        }
       )
     );
 
     return () => unsubs.forEach((u) => u());
   }, [enabled]);
 
+  const allIdSellRequests = useMemo(() => {
+    const merged = [...primaryIdSellRequests, ...fallbackIdSellRequests];
+    merged.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+    return merged;
+  }, [primaryIdSellRequests, fallbackIdSellRequests]);
+
   return {
     allOrders,
     allDeposits,
     allUsers,
     paymentScreenshots,
+    fallbackSellAttachmentsByRequest,
     unpinCodes,
     allInquiries,
     allIdSellRequests,
+    allFallbackMessagesByThread,
+    idSellRulesMissing,
     mediaUploads,
   };
 }
 
-export function useIdSellAttachments(requestId: string | null | undefined) {
-  const [attachments, setAttachments] = useState<IdSellAttachment[]>([]);
+export function useIdSellAttachments(
+  requestId: string | null | undefined,
+  storageMode?: 'primary' | 'inquiry_fallback',
+  fallbackAttachments?: IdSellAttachment[]
+) {
+  const [primaryAttachments, setPrimaryAttachments] = useState<IdSellAttachment[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!db || !requestId) {
-      setAttachments([]);
+    if (!db || !requestId || storageMode === 'inquiry_fallback') {
+      setPrimaryAttachments([]);
+      setLoading(false);
       return;
     }
     setLoading(true);
     const unsub = onSnapshot(
       query(collection(db, 'id_sell_requests', requestId, 'media'), orderBy('createdAt', 'asc')),
       (snap) => {
-        setAttachments(
+        setPrimaryAttachments(
           snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<IdSellAttachment, 'id'>),
@@ -605,37 +770,50 @@ export function useIdSellAttachments(requestId: string | null | undefined) {
       () => setLoading(false)
     );
     return () => unsub();
-  }, [requestId]);
+  }, [requestId, storageMode]);
+
+  const attachments =
+    storageMode === 'inquiry_fallback' ? fallbackAttachments || [] : primaryAttachments;
 
   return { attachments, loading };
 }
 
 export function useThreadMessages(
   parentCollection: 'id_sell_requests' | 'id_inquiries',
-  parentId: string | null | undefined
+  parentId: string | null | undefined,
+  fallbackMessages: ChatMessageDoc[] = []
 ) {
-  const [messages, setMessages] = useState<ChatMessageDoc[]>([]);
+  const [subMessages, setSubMessages] = useState<ChatMessageDoc[]>([]);
 
   useEffect(() => {
     if (!db || !parentId) {
-      setMessages([]);
+      setSubMessages([]);
       return;
     }
     const unsub = onSnapshot(
       query(collection(db, parentCollection, parentId, 'messages'), orderBy('createdAt', 'asc')),
       (snap) => {
-        setMessages(
+        setSubMessages(
           snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<ChatMessageDoc, 'id'>),
           }))
         );
       },
-      () => {}
+      () => {
+        setSubMessages([]);
+      }
     );
     return () => unsub();
   }, [parentCollection, parentId]);
 
-  return messages;
+  return useMemo(() => {
+    if (fallbackMessages.length === 0) return subMessages;
+    if (subMessages.length === 0) return fallbackMessages;
+    const seen = new Set(subMessages.map((m) => m.id));
+    const combined = [...subMessages, ...fallbackMessages.filter((m) => !seen.has(m.id))];
+    combined.sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+    return combined;
+  }, [subMessages, fallbackMessages]);
 }
 

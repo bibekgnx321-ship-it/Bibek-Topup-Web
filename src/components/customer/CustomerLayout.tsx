@@ -13,6 +13,7 @@ import type {
   AdminPaymentNumbers,
   BannerDoc,
   CategoryDoc,
+  ChatMessageDoc,
   CustomerSubview,
   CustomerTab,
   DepositDoc,
@@ -61,6 +62,7 @@ export function CustomerLayout({
   myDeposits,
   myIdInquiries,
   myIdSellRequests,
+  fallbackMessagesByThread,
   activeTab,
   subview,
   pendingUploadOrderId,
@@ -87,6 +89,7 @@ export function CustomerLayout({
   myDeposits: DepositDoc[];
   myIdInquiries: IdInquiryDoc[];
   myIdSellRequests: IdSellSubmission[];
+  fallbackMessagesByThread: Record<string, ChatMessageDoc[]>;
   activeTab: CustomerTab;
   subview: CustomerSubview;
   pendingUploadOrderId: string | null;
@@ -230,6 +233,7 @@ export function CustomerLayout({
             gameIds={gameIds}
             myInquiries={myIdInquiries}
             mySellRequests={myIdSellRequests}
+            fallbackMessagesByThread={fallbackMessagesByThread}
             user={user}
             userProfile={userProfile}
             onBack={() => onChangeSubview({ type: 'tabs' })}

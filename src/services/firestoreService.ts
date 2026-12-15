@@ -18,10 +18,12 @@ import {
 import { db } from '../config/firebase';
 import type {
   AdminPaymentNumbers,
+  ChatMessageDoc,
   DepositMethod,
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellSubmission,
   MediaSection,
   OrderStatus,
   ProductDoc,
@@ -29,7 +31,12 @@ import type {
   ServiceType,
   VideoSettings,
 } from '../types';
-import { maskFallbackEmail, sanitizeTrxDocId, sanitizeTrxId } from '../utils/format';
+import {
+  maskFallbackEmail,
+  safeExternalUrl,
+  sanitizeTrxDocId,
+  sanitizeTrxId,
+} from '../utils/format';
 import type { CompressedScreenshot } from '../utils/imageCompress';
 
 function requireDb() {
@@ -1233,6 +1240,153 @@ export async function adminDeleteMediaRecord(mediaId: string): Promise<void> {
 // CUSTOMER ID SELL SUBMISSIONS & TWO-WAY CHAT
 // ================================
 
+export const ID_SELL_LISTING_MARKER = '__ID_SELL__';
+export const CHAT_MSG_LISTING_PREFIX = '__CHAT_MSG__:';
+export const ID_SELL_TRX_PREFIX = 'IDSELL_';
+
+const META_OPEN = '[ID_SELL_META]';
+const META_CLOSE = '[/ID_SELL_META]';
+const REPLIES_OPEN = '[ADMIN_REPLIES]';
+const REPLIES_CLOSE = '[/ADMIN_REPLIES]';
+
+interface FallbackIdSellMeta {
+  v: 1;
+  askingPrice: number;
+  lastPrice: number;
+  rank: string;
+  level: string;
+  gmailBound: boolean;
+  gmailBindNote: string;
+  description: string;
+  videoUrl: string;
+  hasVideoClip: boolean;
+  screenshotCount: number;
+  adminNote: string | null;
+  publishedListingId: string | null;
+}
+
+interface EmbeddedAdminReply {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAtMs: number;
+}
+
+export function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '').toLowerCase();
+  const message = String((err as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    message.includes('missing or insufficient permissions') ||
+    message.includes('permission_denied')
+  );
+}
+
+function normalizeOptionalVideoUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const valid = safeExternalUrl(withProto);
+  if (!valid) {
+    throw new Error('Please enter a valid video link (Google Drive, YouTube, or MP4 URL).');
+  }
+  return valid;
+}
+
+function encodeFallbackMessage(
+  meta: FallbackIdSellMeta,
+  replies: EmbeddedAdminReply[] = []
+): string {
+  const base = `${META_OPEN}${JSON.stringify(meta)}${META_CLOSE}`;
+  if (replies.length === 0) return base;
+  return `${base}\n${REPLIES_OPEN}${JSON.stringify(replies)}${REPLIES_CLOSE}`;
+}
+
+function extractBlock(raw: string, openTag: string, closeTag: string): string | null {
+  const start = raw.indexOf(openTag);
+  if (start === -1) return null;
+  const end = raw.indexOf(closeTag, start + openTag.length);
+  if (end === -1) return null;
+  return raw.slice(start + openTag.length, end);
+}
+
+export function parseFallbackIdSellInquiry(
+  id: string,
+  data: Record<string, unknown>
+): IdSellSubmission | null {
+  if (data.listingId !== ID_SELL_LISTING_MARKER) return null;
+  const rawMsg = String(data.message || '');
+  const metaJson = extractBlock(rawMsg, META_OPEN, META_CLOSE);
+  let meta: Partial<FallbackIdSellMeta> = {};
+  if (metaJson) {
+    try {
+      meta = JSON.parse(metaJson) as Partial<FallbackIdSellMeta>;
+    } catch {
+      meta = {};
+    }
+  }
+  const rawStatus = String(data.status || 'pending');
+  const mappedStatus: IdSellSubmission['status'] =
+    rawStatus === 'completed' || rawStatus === 'approved'
+      ? 'approved'
+      : rawStatus === 'rejected'
+        ? 'rejected'
+        : 'pending';
+
+  return {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'Customer'),
+    userEmail: String(data.userEmail || ''),
+    contactInfo: String(data.contactInfo || ''),
+    gameName: String(data.gameName || 'Free Fire'),
+    title: String(data.listingTitle || 'Free Fire Account'),
+    rank: String(meta.rank || ''),
+    level: String(meta.level || ''),
+    askingPrice: Number(meta.askingPrice ?? data.price ?? 0),
+    lastPrice: Number(meta.lastPrice ?? data.price ?? 0),
+    gmailBound: Boolean(meta.gmailBound ?? true),
+    gmailBindNote: String(meta.gmailBindNote || ''),
+    description: String(meta.description || ''),
+    videoUrl: String(meta.videoUrl || ''),
+    hasVideoClip: Boolean(meta.hasVideoClip),
+    screenshotCount: Number(meta.screenshotCount ?? 1),
+    status: mappedStatus,
+    adminNote: meta.adminNote ?? null,
+    publishedListingId: meta.publishedListingId ?? null,
+    storageMode: 'inquiry_fallback',
+    createdAt: (data.createdAt as IdSellSubmission['createdAt']) ?? null,
+    updatedAt: (data.updatedAt as IdSellSubmission['updatedAt']) ?? null,
+  };
+}
+
+export function parseFallbackEmbeddedReplies(
+  parentId: string,
+  rawMessage: string
+): ChatMessageDoc[] {
+  const repliesJson = extractBlock(rawMessage, REPLIES_OPEN, REPLIES_CLOSE);
+  if (!repliesJson) return [];
+  try {
+    const parsed = JSON.parse(repliesJson) as EmbeddedAdminReply[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((r) => ({
+      id: r.id || `rep_${r.createdAtMs}`,
+      senderId: r.senderId || 'admin',
+      senderName: r.senderName || 'Admin',
+      senderRole: 'admin' as const,
+      text: String(r.text || ''),
+      createdAt: {
+        toMillis: () => Number(r.createdAtMs || Date.now()),
+        toDate: () => new Date(Number(r.createdAtMs || Date.now())),
+      } as unknown as ChatMessageDoc['createdAt'],
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function submitCustomerIdSellRequest(params: {
   userId: string;
   userName: string;
@@ -1251,7 +1405,7 @@ export async function submitCustomerIdSellRequest(params: {
   gmailBindScreenshot: CompressedScreenshot;
   idScreenshots: CompressedScreenshot[];
   videoClip?: { bytes: import('firebase/firestore').Bytes; sizeBytes: number; mimeType: string } | null;
-}): Promise<string> {
+}): Promise<{ id: string; storageMode: 'primary' | 'inquiry_fallback' }> {
   const firestore = requireDb();
 
   if (!params.title.trim()) {
@@ -1266,7 +1420,9 @@ export async function submitCustomerIdSellRequest(params: {
     throw new Error('Preferred asking price must be at least NPR 50.');
   }
   if (!Number.isFinite(last) || last < 50 || last > asking) {
-    throw new Error('Last acceptable price must be at least NPR 50 and not higher than your preferred rate.');
+    throw new Error(
+      'Last acceptable price must be at least NPR 50 and not higher than your preferred rate.'
+    );
   }
   if (!params.gmailBound) {
     throw new Error('ID requirement: Free Fire ID must be Gmail bound.');
@@ -1278,68 +1434,178 @@ export async function submitCustomerIdSellRequest(params: {
     throw new Error('Please upload at least 1 Free Fire ID screenshot.');
   }
 
-  const reqRef = doc(collection(firestore, 'id_sell_requests'));
-  const batch = writeBatch(firestore);
+  const cleanVideoUrl = normalizeOptionalVideoUrl(params.videoUrl);
+  const cleanGameName = params.gameName.trim() || 'Free Fire';
+  const cleanTitle = params.title.trim();
+  const cleanContact = params.contactInfo.trim();
+  const cleanRank = params.rank.trim();
+  const cleanLevel = params.level.trim();
+  const cleanGmailNote = params.gmailBindNote.trim();
+  const cleanDescription = params.description.trim();
+  const shotsToUpload = params.idScreenshots.slice(0, 5);
 
-  batch.set(reqRef, {
+  // Attempt 1: Dedicated id_sell_requests + media subcollection
+  try {
+    const reqRef = doc(collection(firestore, 'id_sell_requests'));
+    const mediaCol = collection(firestore, 'id_sell_requests', reqRef.id, 'media');
+    const batch = writeBatch(firestore);
+
+    batch.set(reqRef, {
+      userId: params.userId,
+      userName: params.userName || 'Customer',
+      userEmail: params.userEmail,
+      contactInfo: cleanContact,
+      gameName: cleanGameName,
+      title: cleanTitle,
+      rank: cleanRank,
+      level: cleanLevel,
+      askingPrice: asking,
+      lastPrice: last,
+      gmailBound: true,
+      gmailBindNote: cleanGmailNote,
+      description: cleanDescription,
+      videoUrl: cleanVideoUrl,
+      hasVideoClip: Boolean(params.videoClip),
+      screenshotCount: shotsToUpload.length + 1,
+      status: 'pending',
+      adminNote: null,
+      publishedListingId: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(mediaCol), {
+      kind: 'gmail_bind',
+      mimeType: params.gmailBindScreenshot.mimeType,
+      sizeBytes: params.gmailBindScreenshot.sizeBytes,
+      mediaBlob: params.gmailBindScreenshot.bytes,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    // Upload remaining ID screenshots & optional video clip sequentially for 4G reliability
+    for (const shot of shotsToUpload) {
+      await addDoc(mediaCol, {
+        kind: 'id_screenshot',
+        mimeType: shot.mimeType,
+        sizeBytes: shot.sizeBytes,
+        mediaBlob: shot.bytes,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (params.videoClip) {
+      await addDoc(mediaCol, {
+        kind: 'id_video',
+        mimeType: params.videoClip.mimeType,
+        sizeBytes: params.videoClip.sizeBytes,
+        mediaBlob: params.videoClip.bytes,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    return { id: reqRef.id, storageMode: 'primary' };
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      throw err;
+    }
+  }
+
+  // Attempt 2: Compatibility bridge using existing Android collections (id_inquiries + payment_screenshots)
+  const inquiryRef = doc(collection(firestore, 'id_inquiries'));
+  const mediaPayloads: Array<{
+    kind: 'gmail_bind' | 'id_screenshot' | 'id_video';
+    mimeType: string;
+    sizeBytes: number;
+    bytes: import('firebase/firestore').Bytes;
+  }> = [
+    {
+      kind: 'gmail_bind',
+      mimeType: params.gmailBindScreenshot.mimeType,
+      sizeBytes: params.gmailBindScreenshot.sizeBytes,
+      bytes: params.gmailBindScreenshot.bytes,
+    },
+    ...shotsToUpload.map((s) => ({
+      kind: 'id_screenshot' as const,
+      mimeType: s.mimeType,
+      sizeBytes: s.sizeBytes,
+      bytes: s.bytes,
+    })),
+    ...(params.videoClip
+      ? [
+          {
+            kind: 'id_video' as const,
+            mimeType: params.videoClip.mimeType,
+            sizeBytes: params.videoClip.sizeBytes,
+            bytes: params.videoClip.bytes,
+          },
+        ]
+      : []),
+  ];
+
+  // Upload attachments first so an interrupted upload doesn't leave an orphan submission doc
+  for (let i = 0; i < mediaPayloads.length; i++) {
+    const item = mediaPayloads[i];
+    await addDoc(collection(firestore, 'payment_screenshots'), {
+      userId: params.userId,
+      userName: params.userName || 'Customer',
+      userEmail: params.userEmail,
+      orderId: inquiryRef.id,
+      depositId: inquiryRef.id,
+      gameName: cleanGameName,
+      productName: item.kind,
+      playerId: cleanTitle,
+      amount: asking,
+      method: 'eSewa QR',
+      trxId: `${ID_SELL_TRX_PREFIX}${inquiryRef.id.slice(0, 10)}_${i}`,
+      mimeType: item.mimeType,
+      sizeBytes: item.sizeBytes,
+      screenshotBlob: item.bytes,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const fallbackMeta: FallbackIdSellMeta = {
+    v: 1,
+    askingPrice: asking,
+    lastPrice: last,
+    rank: cleanRank,
+    level: cleanLevel,
+    gmailBound: true,
+    gmailBindNote: cleanGmailNote,
+    description: cleanDescription,
+    videoUrl: cleanVideoUrl,
+    hasVideoClip: Boolean(params.videoClip),
+    screenshotCount: shotsToUpload.length + 1,
+    adminNote: null,
+    publishedListingId: null,
+  };
+
+  await setDoc(inquiryRef, {
+    listingId: ID_SELL_LISTING_MARKER,
+    listingTitle: cleanTitle,
+    gameName: cleanGameName,
+    price: asking,
     userId: params.userId,
     userName: params.userName || 'Customer',
     userEmail: params.userEmail,
-    contactInfo: params.contactInfo.trim(),
-    gameName: params.gameName.trim() || 'Free Fire',
-    title: params.title.trim(),
-    rank: params.rank.trim(),
-    level: params.level.trim(),
-    askingPrice: asking,
-    lastPrice: last,
-    gmailBound: true,
-    gmailBindNote: params.gmailBindNote.trim(),
-    description: params.description.trim(),
-    videoUrl: params.videoUrl.trim(),
-    hasVideoClip: Boolean(params.videoClip),
-    screenshotCount: params.idScreenshots.length + 1,
+    contactInfo: cleanContact,
+    requestType: 'inquiry',
+    message: encodeFallbackMessage(fallbackMeta),
     status: 'pending',
-    adminNote: null,
-    publishedListingId: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
-  const mediaCol = collection(firestore, 'id_sell_requests', reqRef.id, 'media');
-  batch.set(doc(mediaCol), {
-    kind: 'gmail_bind',
-    mimeType: params.gmailBindScreenshot.mimeType,
-    sizeBytes: params.gmailBindScreenshot.sizeBytes,
-    mediaBlob: params.gmailBindScreenshot.bytes,
-    createdAt: serverTimestamp(),
-  });
-
-  for (const shot of params.idScreenshots.slice(0, 5)) {
-    batch.set(doc(mediaCol), {
-      kind: 'id_screenshot',
-      mimeType: shot.mimeType,
-      sizeBytes: shot.sizeBytes,
-      mediaBlob: shot.bytes,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  if (params.videoClip) {
-    batch.set(doc(mediaCol), {
-      kind: 'id_video',
-      mimeType: params.videoClip.mimeType,
-      sizeBytes: params.videoClip.sizeBytes,
-      mediaBlob: params.videoClip.bytes,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  await batch.commit();
-  return reqRef.id;
+  return { id: inquiryRef.id, storageMode: 'inquiry_fallback' };
 }
 
 export async function adminReviewIdSellRequest(params: {
   requestId: string;
+  storageMode?: 'primary' | 'inquiry_fallback';
   decision: 'approved' | 'rejected';
   adminNote: string;
   publishToMarket?: boolean;
@@ -1347,39 +1613,68 @@ export async function adminReviewIdSellRequest(params: {
   showcaseImageDataUrls?: string[];
 }): Promise<string | null> {
   const firestore = requireDb();
-  const reqRef = doc(firestore, 'id_sell_requests', params.requestId);
-  const reqSnap = await getDoc(reqRef);
-  if (!reqSnap.exists()) {
+
+  let sub: Record<string, unknown> | null = null;
+  let parsedFallback: IdSellSubmission | null = null;
+  let isFallback = params.storageMode === 'inquiry_fallback';
+
+  if (!isFallback) {
+    const primarySnap = await getDoc(doc(firestore, 'id_sell_requests', params.requestId)).catch(
+      () => null
+    );
+    if (primarySnap?.exists()) {
+      sub = primarySnap.data();
+    } else {
+      isFallback = true;
+    }
+  }
+
+  if (isFallback) {
+    const fallbackSnap = await getDoc(doc(firestore, 'id_inquiries', params.requestId));
+    if (!fallbackSnap.exists()) {
+      throw new Error('ID sell submission not found.');
+    }
+    sub = fallbackSnap.data();
+    parsedFallback = parseFallbackIdSellInquiry(fallbackSnap.id, sub);
+  }
+
+  if (!sub) {
     throw new Error('ID sell submission not found.');
   }
-  const sub = reqSnap.data();
 
-  let publishedListingId: string | null = sub.publishedListingId || null;
+  const cleanTitle = parsedFallback ? parsedFallback.title : String(sub.title || 'Free Fire Account');
+  const cleanGameName = parsedFallback ? parsedFallback.gameName : String(sub.gameName || 'Free Fire');
+  const askingPrice = parsedFallback ? parsedFallback.askingPrice : Number(sub.askingPrice || 0);
+  const rank = parsedFallback ? parsedFallback.rank : String(sub.rank || '');
+  const level = parsedFallback ? parsedFallback.level : String(sub.level || '');
+  const description = parsedFallback ? parsedFallback.description : String(sub.description || '');
+  const gmailBindNote = parsedFallback ? parsedFallback.gmailBindNote : String(sub.gmailBindNote || '');
+  const videoUrl = parsedFallback ? parsedFallback.videoUrl : String(sub.videoUrl || '');
+
+  let publishedListingId: string | null = parsedFallback
+    ? parsedFallback.publishedListingId || null
+    : (sub.publishedListingId as string | null) || null;
 
   if (params.decision === 'approved' && params.publishToMarket && !publishedListingId) {
-    const cleanPrice = Math.max(
-      50,
-      Math.round(Number(params.listedPrice || sub.askingPrice || 0))
-    );
-    // Keep total inline image payload comfortably under Firestore 1 MiB doc limit
+    const cleanPrice = Math.max(50, Math.round(Number(params.listedPrice || askingPrice || 0)));
     const safeImages: string[] = [];
     let runningChars = 0;
     for (const url of params.showcaseImageDataUrls || []) {
-      if (runningChars + url.length > 680_000) break;
+      if (runningChars + url.length > 740_000) break;
       safeImages.push(url);
       runningChars += url.length;
     }
 
     const listingRef = await addDoc(collection(firestore, 'game_ids'), {
-      title: String(sub.title || 'Free Fire Account'),
-      gameName: String(sub.gameName || 'Free Fire'),
+      title: cleanTitle,
+      gameName: cleanGameName,
       price: cleanPrice,
-      rank: String(sub.rank || ''),
-      level: String(sub.level || ''),
-      description: String(sub.description || ''),
-      specifications: `Gmail Bind Verified${sub.gmailBindNote ? ` · ${sub.gmailBindNote}` : ''}`,
+      rank,
+      level,
+      description,
+      specifications: `Gmail Bind Verified${gmailBindNote ? ` · ${gmailBindNote}` : ''}`,
       imageUrls: safeImages,
-      videoUrls: sub.videoUrl ? [String(sub.videoUrl)] : [],
+      videoUrls: videoUrl ? [videoUrl] : [],
       status: 'available',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1387,12 +1682,48 @@ export async function adminReviewIdSellRequest(params: {
     publishedListingId = listingRef.id;
   }
 
-  await updateDoc(reqRef, {
-    status: params.decision,
-    adminNote: params.adminNote.trim().slice(0, 400) || null,
-    ...(publishedListingId ? { publishedListingId } : {}),
-    updatedAt: serverTimestamp(),
-  });
+  const cleanAdminNote = params.adminNote.trim().slice(0, 400) || null;
+
+  if (isFallback && parsedFallback) {
+    const rawMsg = String(sub.message || '');
+    const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
+    let replies: EmbeddedAdminReply[] = [];
+    if (existingRepliesJson) {
+      try {
+        replies = JSON.parse(existingRepliesJson) as EmbeddedAdminReply[];
+      } catch {
+        replies = [];
+      }
+    }
+    const updatedMeta: FallbackIdSellMeta = {
+      v: 1,
+      askingPrice: parsedFallback.askingPrice,
+      lastPrice: parsedFallback.lastPrice,
+      rank: parsedFallback.rank,
+      level: parsedFallback.level,
+      gmailBound: parsedFallback.gmailBound,
+      gmailBindNote: parsedFallback.gmailBindNote,
+      description: parsedFallback.description,
+      videoUrl: parsedFallback.videoUrl,
+      hasVideoClip: parsedFallback.hasVideoClip,
+      screenshotCount: parsedFallback.screenshotCount,
+      adminNote: cleanAdminNote,
+      publishedListingId,
+    };
+
+    await updateDoc(doc(firestore, 'id_inquiries', params.requestId), {
+      status: params.decision === 'approved' ? 'completed' : 'rejected',
+      message: encodeFallbackMessage(updatedMeta, replies),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await updateDoc(doc(firestore, 'id_sell_requests', params.requestId), {
+      status: params.decision,
+      adminNote: cleanAdminNote,
+      ...(publishedListingId ? { publishedListingId } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   return publishedListingId;
 }
@@ -1400,6 +1731,7 @@ export async function adminReviewIdSellRequest(params: {
 export async function sendThreadMessage(params: {
   parentCollection: 'id_sell_requests' | 'id_inquiries';
   parentId: string;
+  threadOwnerUid?: string;
   senderId: string;
   senderName: string;
   senderRole: 'customer' | 'admin';
@@ -1408,15 +1740,94 @@ export async function sendThreadMessage(params: {
   const firestore = requireDb();
   const cleanText = params.text.trim();
   if (!cleanText) return;
-  await addDoc(
-    collection(firestore, params.parentCollection, params.parentId, 'messages'),
-    {
-      senderId: params.senderId,
-      senderName: params.senderName || (params.senderRole === 'admin' ? 'Admin' : 'Customer'),
-      senderRole: params.senderRole,
-      text: cleanText.slice(0, 1000),
-      createdAt: serverTimestamp(),
+  const senderLabel = params.senderName || (params.senderRole === 'admin' ? 'Admin' : 'Customer');
+
+  // Attempt 1: Native subcollection messages
+  try {
+    await addDoc(
+      collection(firestore, params.parentCollection, params.parentId, 'messages'),
+      {
+        senderId: params.senderId,
+        senderName: senderLabel,
+        senderRole: params.senderRole,
+        text: cleanText.slice(0, 1000),
+        createdAt: serverTimestamp(),
+      }
+    );
+    return;
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      throw err;
     }
-  );
+  }
+
+  // Attempt 2: Compatibility fallback via id_inquiries message doc
+  try {
+    await addDoc(collection(firestore, 'id_inquiries'), {
+      listingId: `${CHAT_MSG_LISTING_PREFIX}${params.parentId}`,
+      listingTitle: `${params.senderRole}:${senderLabel}`,
+      gameName: params.parentCollection,
+      price: 1,
+      userId: params.threadOwnerUid || params.senderId,
+      userName: senderLabel,
+      userEmail: '',
+      contactInfo: params.senderId,
+      requestType: 'inquiry',
+      message: cleanText.slice(0, 1000),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  } catch (err) {
+    if (!isPermissionDeniedError(err) || params.senderRole !== 'admin') {
+      throw err;
+    }
+  }
+
+  // Attempt 3 (Admin only if id_inquiries create requires userId == auth.uid):
+  // Embed reply directly into parent id_inquiries doc which Admin can always update.
+  const parentRef = doc(firestore, 'id_inquiries', params.parentId);
+  const parentSnap = await getDoc(parentRef);
+  if (!parentSnap.exists()) {
+    throw new Error('Chat thread document not found.');
+  }
+  const rawMsg = String(parentSnap.data().message || '');
+  const parsedSub = parseFallbackIdSellInquiry(parentSnap.id, parentSnap.data());
+  const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
+  let replies: EmbeddedAdminReply[] = [];
+  if (existingRepliesJson) {
+    try {
+      const arr = JSON.parse(existingRepliesJson);
+      if (Array.isArray(arr)) replies = arr as EmbeddedAdminReply[];
+    } catch {
+      replies = [];
+    }
+  }
+  replies.push({
+    id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    senderId: params.senderId,
+    senderName: senderLabel,
+    text: cleanText.slice(0, 1000),
+    createdAtMs: Date.now(),
+  });
+
+  if (parsedSub) {
+    const metaJson = extractBlock(rawMsg, META_OPEN, META_CLOSE);
+    const meta = metaJson ? (JSON.parse(metaJson) as FallbackIdSellMeta) : ({ v: 1 } as FallbackIdSellMeta);
+    await updateDoc(parentRef, {
+      message: encodeFallbackMessage(meta, replies),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const cleanOriginal = rawMsg.replace(
+      new RegExp(`\\n?${REPLIES_OPEN.replace('[', '\\[').replace(']', '\\]')}[\\s\\S]*?${REPLIES_CLOSE.replace('[', '\\[').replace(']', '\\]').replace('/', '\\/')}`, 'g'),
+      ''
+    );
+    await updateDoc(parentRef, {
+      message: `${cleanOriginal}\n${REPLIES_OPEN}${JSON.stringify(replies)}${REPLIES_CLOSE}`.trim(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 }
 

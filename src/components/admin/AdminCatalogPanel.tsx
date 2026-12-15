@@ -192,9 +192,13 @@ export function AdminCatalogPanel({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!catName.trim()) return;
-              await adminAddCategory(catName, Number(catSlot));
-              setCatName('');
-              onToast('success', 'Category added.');
+              try {
+                await adminAddCategory(catName, Number(catSlot));
+                setCatName('');
+                onToast('success', 'Category added.');
+              } catch (err) {
+                onToast('error', err instanceof Error ? err.message : 'Failed to add category.');
+              }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-4"
           >
@@ -240,8 +244,15 @@ export function AdminCatalogPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await adminDeleteCategory(c.id);
-                      onToast('info', 'Category deleted.');
+                      try {
+                        await adminDeleteCategory(c.id);
+                        onToast('info', 'Category deleted.');
+                      } catch (err) {
+                        onToast(
+                          'error',
+                          err instanceof Error ? err.message : 'Failed to delete category.'
+                        );
+                      }
                     }}
                     className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
                     aria-label="Delete category"
@@ -419,8 +430,15 @@ export function AdminCatalogPanel({
                           type="button"
                           onClick={async (e) => {
                             e.stopPropagation();
-                            await adminDeleteService(svc.id);
-                            onToast('info', 'Service deleted.');
+                            try {
+                              await adminDeleteService(svc.id);
+                              onToast('info', 'Service deleted.');
+                            } catch (err) {
+                              onToast(
+                                'error',
+                                err instanceof Error ? err.message : 'Failed to delete service.'
+                              );
+                            }
                           }}
                           className="p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]"
                           aria-label="Delete service"
@@ -512,8 +530,15 @@ export function AdminCatalogPanel({
                           type="button"
                           onClick={async (e) => {
                             e.stopPropagation();
-                            await adminDeleteProduct(effectiveServiceId, p.id);
-                            onToast('info', 'Package deleted.');
+                            try {
+                              await adminDeleteProduct(effectiveServiceId, p.id);
+                              onToast('info', 'Package deleted.');
+                            } catch (err) {
+                              onToast(
+                                'error',
+                                err instanceof Error ? err.message : 'Failed to delete package.'
+                              );
+                            }
                           }}
                           className="p-1.5 text-rose-400"
                         >
@@ -552,13 +577,20 @@ export function AdminCatalogPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          const count = await adminBulkAddStockCodes(
-                            effectiveServiceId,
-                            effectiveProductId,
-                            bulkStockLines
-                          );
-                          setBulkStockLines('');
-                          onToast('success', `Imported ${count} stock codes.`);
+                          try {
+                            const count = await adminBulkAddStockCodes(
+                              effectiveServiceId,
+                              effectiveProductId,
+                              bulkStockLines
+                            );
+                            setBulkStockLines('');
+                            onToast('success', `Imported ${count} stock codes.`);
+                          } catch (err) {
+                            onToast(
+                              'error',
+                              err instanceof Error ? err.message : 'Failed to import stock codes.'
+                            );
+                          }
                         }}
                         className="px-4 py-2 rounded-xl bg-[#10B981] text-[#090B10] text-xs font-bold hover:bg-emerald-400"
                       >
@@ -575,12 +607,21 @@ export function AdminCatalogPanel({
                           <button
                             type="button"
                             onClick={async () => {
-                              await adminDeleteStockCode(
-                                effectiveServiceId,
-                                effectiveProductId,
-                                sc.id
-                              );
-                              onToast('info', 'Stock code deleted.');
+                              try {
+                                await adminDeleteStockCode(
+                                  effectiveServiceId,
+                                  effectiveProductId,
+                                  sc.id
+                                );
+                                onToast('info', 'Stock code deleted.');
+                              } catch (err) {
+                                onToast(
+                                  'error',
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Failed to delete stock code.'
+                                );
+                              }
                             }}
                             className="p-1 text-rose-400 shrink-0"
                           >
@@ -609,10 +650,14 @@ export function AdminCatalogPanel({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!bannerImage.trim()) return;
-              await adminAddBanner(bannerTitle, bannerImage);
-              setBannerTitle('');
-              setBannerImage('');
-              onToast('success', 'Banner added.');
+              try {
+                await adminAddBanner(bannerTitle, bannerImage);
+                setBannerTitle('');
+                setBannerImage('');
+                onToast('success', 'Banner added.');
+              } catch (err) {
+                onToast('error', err instanceof Error ? err.message : 'Failed to add banner.');
+              }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
           >
@@ -673,8 +718,15 @@ export function AdminCatalogPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await adminDeleteBanner(b.id);
-                      onToast('info', 'Banner deleted.');
+                      try {
+                        await adminDeleteBanner(b.id);
+                        onToast('info', 'Banner deleted.');
+                      } catch (err) {
+                        onToast(
+                          'error',
+                          err instanceof Error ? err.message : 'Failed to delete banner.'
+                        );
+                      }
                     }}
                     className="p-1.5 text-rose-400"
                   >
@@ -694,11 +746,18 @@ export function AdminCatalogPanel({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!tutTitle.trim() || !tutLink.trim()) return;
-              await adminAddTutorial(tutTitle, tutLink, tutThumb);
-              setTutTitle('');
-              setTutLink('');
-              setTutThumb('');
-              onToast('success', 'Tutorial published.');
+              try {
+                await adminAddTutorial(tutTitle, tutLink, tutThumb);
+                setTutTitle('');
+                setTutLink('');
+                setTutThumb('');
+                onToast('success', 'Tutorial published.');
+              } catch (err) {
+                onToast(
+                  'error',
+                  err instanceof Error ? err.message : 'Failed to publish tutorial.'
+                );
+              }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
           >
@@ -786,8 +845,15 @@ export function AdminCatalogPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await adminDeleteTutorial(t.id);
-                    onToast('info', 'Tutorial deleted.');
+                    try {
+                      await adminDeleteTutorial(t.id);
+                      onToast('info', 'Tutorial deleted.');
+                    } catch (err) {
+                      onToast(
+                        'error',
+                        err instanceof Error ? err.message : 'Failed to delete tutorial.'
+                      );
+                    }
                   }}
                   className="p-2 text-rose-400 shrink-0"
                 >
@@ -817,9 +883,16 @@ export function AdminCatalogPanel({
             <button
               type="button"
               onClick={async () => {
-                const count = await adminAddUnpinCodes(unpinInput);
-                setUnpinInput('');
-                onToast('success', `Added ${count} UniPin codes.`);
+                try {
+                  const count = await adminAddUnpinCodes(unpinInput);
+                  setUnpinInput('');
+                  onToast('success', `Added ${count} UniPin codes.`);
+                } catch (err) {
+                  onToast(
+                    'error',
+                    err instanceof Error ? err.message : 'Failed to add UniPin codes.'
+                  );
+                }
               }}
               className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold"
             >
@@ -838,8 +911,15 @@ export function AdminCatalogPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await adminDeleteUnpinCode(u.id);
-                      onToast('info', 'Unpin code removed.');
+                      try {
+                        await adminDeleteUnpinCode(u.id);
+                        onToast('info', 'Unpin code removed.');
+                      } catch (err) {
+                        onToast(
+                          'error',
+                          err instanceof Error ? err.message : 'Failed to remove UniPin code.'
+                        );
+                      }
                     }}
                     className="p-1.5 text-rose-400"
                   >

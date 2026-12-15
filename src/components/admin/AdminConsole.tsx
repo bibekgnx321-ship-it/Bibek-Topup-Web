@@ -18,10 +18,12 @@ import type {
   AdminTab,
   BannerDoc,
   CategoryDoc,
+  ChatMessageDoc,
   DepositDoc,
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellAttachment,
   IdSellSubmission,
   MediaUploadDoc,
   OrderDoc,
@@ -77,6 +79,9 @@ export function AdminConsole({
   unpinCodes,
   allInquiries,
   allIdSellRequests,
+  fallbackSellAttachmentsByRequest,
+  fallbackMessagesByThread,
+  idSellRulesMissing: _idSellRulesMissing,
   mediaUploads,
   onExitAdmin,
   onToast,
@@ -97,6 +102,9 @@ export function AdminConsole({
   unpinCodes: UnpinCodeDoc[];
   allInquiries: IdInquiryDoc[];
   allIdSellRequests: IdSellSubmission[];
+  fallbackSellAttachmentsByRequest: Record<string, IdSellAttachment[]>;
+  fallbackMessagesByThread: Record<string, ChatMessageDoc[]>;
+  idSellRulesMissing: boolean;
   mediaUploads: MediaUploadDoc[];
   onExitAdmin: () => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -270,6 +278,8 @@ export function AdminConsole({
               gameIds={gameIds}
               inquiries={allInquiries}
               idSellRequests={allIdSellRequests}
+              fallbackSellAttachmentsByRequest={fallbackSellAttachmentsByRequest}
+              fallbackMessagesByThread={fallbackMessagesByThread}
               adminUid={user.uid}
               adminName={user.displayName || 'Admin'}
               adminEmail={adminEmail}

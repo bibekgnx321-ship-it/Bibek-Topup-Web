@@ -10,9 +10,10 @@ import {
 } from 'lucide-react';
 import { useIdSellAttachments } from '../../hooks/useFirestoreData';
 import { adminReviewIdSellRequest } from '../../services/firestoreService';
-import type { IdSellAttachment, IdSellSubmission } from '../../types';
+import type { ChatMessageDoc, IdSellAttachment, IdSellSubmission } from '../../types';
 import { formatNpr, formatTimestamp } from '../../utils/format';
 import {
+  compressDataUrlToMaxBytes,
   firestoreBytesToDataUrl,
   firestoreBytesToImageUrl,
 } from '../../utils/imageCompress';
@@ -91,18 +92,26 @@ function AttachmentPreviewCard({
 
 export function AdminIdSellReviewModal({
   submission,
+  fallbackAttachments,
+  fallbackMessages,
   adminUid,
   adminName,
   onClose,
   onToast,
 }: {
   submission: IdSellSubmission;
+  fallbackAttachments?: IdSellAttachment[];
+  fallbackMessages?: ChatMessageDoc[];
   adminUid: string;
   adminName: string;
   onClose: () => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const { attachments, loading } = useIdSellAttachments(submission.id);
+  const { attachments, loading } = useIdSellAttachments(
+    submission.id,
+    submission.storageMode,
+    fallbackAttachments
+  );
   const [adminNote, setAdminNote] = useState(submission.adminNote || '');
   const [publishToMarket, setPublishToMarket] = useState(true);
   const [listedPrice, setListedPrice] = useState(String(submission.askingPrice || ''));
@@ -113,16 +122,20 @@ export function AdminIdSellReviewModal({
   const handleDecision = async (decision: 'approved' | 'rejected') => {
     setBusy(true);
     try {
-      const idShowcaseDataUrls =
-        decision === 'approved' && publishToMarket
-          ? attachments
-              .filter((a) => a.kind === 'id_screenshot')
-              .map((a) => firestoreBytesToDataUrl(a.mediaBlob, a.mimeType || 'image/jpeg'))
-              .filter((u): u is string => Boolean(u))
-          : [];
+      let idShowcaseDataUrls: string[] = [];
+      if (decision === 'approved' && publishToMarket) {
+        const rawUrls = attachments
+          .filter((a) => a.kind === 'id_screenshot')
+          .map((a) => firestoreBytesToDataUrl(a.mediaBlob, a.mimeType || 'image/jpeg'))
+          .filter((u): u is string => Boolean(u));
+        idShowcaseDataUrls = await Promise.all(
+          rawUrls.map((u) => compressDataUrlToMaxBytes(u, 110 * 1024, 1024))
+        );
+      }
 
       const publishedId = await adminReviewIdSellRequest({
         requestId: submission.id,
+        storageMode: submission.storageMode,
         decision,
         adminNote,
         publishToMarket: decision === 'approved' && publishToMarket,
@@ -320,8 +333,12 @@ export function AdminIdSellReviewModal({
           {/* Right: Real-Time Two-Way Chat with Customer */}
           <div className="lg:col-span-5">
             <ThreadChatPanel
-              parentCollection="id_sell_requests"
+              parentCollection={
+                submission.storageMode === 'inquiry_fallback' ? 'id_inquiries' : 'id_sell_requests'
+              }
               parentId={submission.id}
+              threadOwnerUid={submission.userId}
+              fallbackMessages={fallbackMessages}
               currentUserId={adminUid}
               currentUserName={adminName}
               currentRole="admin"

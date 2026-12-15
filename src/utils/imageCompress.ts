@@ -181,3 +181,52 @@ export function firestoreBytesToDataUrl(
     return null;
   }
 }
+
+export async function compressDataUrlToMaxBytes(
+  dataUrl: string,
+  maxBytes = 115 * 1024,
+  maxDim = 1024
+): Promise<string> {
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = dataUrl;
+    });
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width > maxDim || height > maxDim) {
+      const ratio = Math.min(maxDim / width, maxDim / height);
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+    }
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    let scale = 1;
+    const qualities = [0.76, 0.62, 0.48, 0.34];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      for (const q of qualities) {
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', q)
+        );
+        if (blob && blob.size <= maxBytes) {
+          return await blobToDataUrl(blob);
+        }
+      }
+      scale *= 0.72;
+    }
+    return dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+

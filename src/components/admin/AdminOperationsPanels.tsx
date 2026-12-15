@@ -32,10 +32,12 @@ import {
 } from '../../services/firestoreService';
 import type {
   AdminPaymentNumbers,
+  ChatMessageDoc,
   DepositDoc,
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellAttachment,
   IdSellSubmission,
   MediaSection,
   MediaUploadDoc,
@@ -429,6 +431,8 @@ export function AdminIdMarketPanel({
   gameIds,
   inquiries,
   idSellRequests,
+  fallbackSellAttachmentsByRequest,
+  fallbackMessagesByThread,
   adminUid,
   adminName,
   adminEmail,
@@ -437,6 +441,8 @@ export function AdminIdMarketPanel({
   gameIds: GameIdListing[];
   inquiries: IdInquiryDoc[];
   idSellRequests: IdSellSubmission[];
+  fallbackSellAttachmentsByRequest: Record<string, IdSellAttachment[]>;
+  fallbackMessagesByThread: Record<string, ChatMessageDoc[]>;
   adminUid: string;
   adminName: string;
   adminEmail: string;
@@ -791,8 +797,15 @@ export function AdminIdMarketPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await adminDeleteGameIdListing(g.id);
-                        onToast('info', 'ID listing deleted.');
+                        try {
+                          await adminDeleteGameIdListing(g.id);
+                          onToast('info', 'ID listing deleted.');
+                        } catch (err) {
+                          onToast(
+                            'error',
+                            err instanceof Error ? err.message : 'Failed to delete listing.'
+                          );
+                        }
                       }}
                       className="p-1.5 text-rose-400"
                     >
@@ -833,11 +846,18 @@ export function AdminIdMarketPanel({
                       <select
                         value={inq.status}
                         onChange={async (e) => {
-                          await adminUpdateInquiryStatus(
-                            inq.id,
-                            e.target.value as IdInquiryDoc['status']
-                          );
-                          onToast('success', 'Inquiry status updated.');
+                          try {
+                            await adminUpdateInquiryStatus(
+                              inq.id,
+                              e.target.value as IdInquiryDoc['status']
+                            );
+                            onToast('success', 'Inquiry status updated.');
+                          } catch (err) {
+                            onToast(
+                              'error',
+                              err instanceof Error ? err.message : 'Failed to update status.'
+                            );
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-[#1C2130] border border-[#282E42] text-xs text-[#F8FAFC]"
                       >
@@ -869,6 +889,8 @@ export function AdminIdMarketPanel({
       {reviewSubmission && (
         <AdminIdSellReviewModal
           submission={reviewSubmission}
+          fallbackAttachments={fallbackSellAttachmentsByRequest[reviewSubmission.id]}
+          fallbackMessages={fallbackMessagesByThread[reviewSubmission.id]}
           adminUid={adminUid}
           adminName={adminName}
           onClose={() => setReviewSubmission(null)}
@@ -902,6 +924,8 @@ export function AdminIdMarketPanel({
               <ThreadChatPanel
                 parentCollection="id_inquiries"
                 parentId={inquiryChatTarget.id}
+                threadOwnerUid={inquiryChatTarget.userId}
+                fallbackMessages={fallbackMessagesByThread[inquiryChatTarget.id]}
                 currentUserId={adminUid}
                 currentUserName={adminName}
                 currentRole="admin"
@@ -1047,8 +1071,15 @@ export function AdminOrdersPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await adminDeleteOrder(o.id);
-                    onToast('info', 'Order deleted.');
+                    try {
+                      await adminDeleteOrder(o.id);
+                      onToast('info', 'Order deleted.');
+                    } catch (err) {
+                      onToast(
+                        'error',
+                        err instanceof Error ? err.message : 'Failed to delete order.'
+                      );
+                    }
                   }}
                   className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
                   aria-label="Delete order"
@@ -1667,8 +1698,15 @@ export function AdminMediaPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await adminDeleteMediaRecord(m.id);
-                      onToast('info', 'Media record deleted.');
+                      try {
+                        await adminDeleteMediaRecord(m.id);
+                        onToast('info', 'Media record deleted.');
+                      } catch (err) {
+                        onToast(
+                          'error',
+                          err instanceof Error ? err.message : 'Failed to delete media record.'
+                        );
+                      }
                     }}
                     className="p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]"
                     aria-label="Delete media record"
