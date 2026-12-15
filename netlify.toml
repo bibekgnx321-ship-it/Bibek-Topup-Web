@@ -1,0 +1,10 @@
+[build]
+  command = "bun run build"
+  publish = "dist"
+
+[build.environment]
+  # The VITE_* Firebase/Google values are public web client config: Vite inlines
+  # them into the browser bundle, and they also appear as fallbacks in the source.
+  # Exclude them from secrets scanning so they don't fail the build. Server-side
+  # secrets such as GEMINI_API_KEY are still scanned.
+  SECRETS_SCAN_OMIT_KEYS = "VITE_FIREBASE_API_KEY,VITE_FIREBASE_APP_ID,VITE_FIREBASE_AUTH_DOMAIN,VITE_FIREBASE_PROJECT_ID,VITE_FIREBASE_STORAGE_BUCKET,VITE_FIREBASE_MESSAGING_SENDER_ID,VITE_FIREBASE_DATABASE_ID,VITE_GOOGLE_OAUTH_CLIENT_ID"
