@@ -1,0 +1,6 @@
+{
+  "name": "Bibek Topup Center",
+  "description": "Bibek Topup Center Nepal — Instant Game Top-Up, Voucher Delivery & Online ID Marketplace",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

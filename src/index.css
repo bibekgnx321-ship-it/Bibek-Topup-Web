@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* Daylight Storefront Palette */
+    --day-bg: #F4F7FB;
+    --day-surface: #FFFFFF;
+    --day-surface-var: #EBF0F7;
+    --day-outline: #E2E8F0;
+    --day-primary: #0284C7;
+    --day-secondary: #E11D48;
+    --day-accent: #F59E0B;
+    --day-success: #10B981;
+    --day-text: #0F172A;
+    --day-text-muted: #475569;
+
+    /* Obsidian Admin & Auth Palette */
+    --obs-bg: #090B10;
+    --obs-surface: #131620;
+    --obs-elevated: #1C2130;
+    --obs-outline: #282E42;
+    --obs-primary: #F59E0B;
+    --obs-secondary: #E11D48;
+    --obs-tertiary: #10B981;
+    --obs-text: #F8FAFC;
+    --obs-text-muted: #94A3B8;
+
+    /* Payment Brand Colors */
+    --brand-esewa: #60BB46;
+    --brand-khalti: #5C2D91;
+    --brand-imepay: #E31E24;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--day-bg);
+    color: var(--day-text);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
