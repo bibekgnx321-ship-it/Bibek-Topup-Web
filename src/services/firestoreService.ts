@@ -15,7 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from '../config/firebase';
+import { auth, db } from '../config/firebase';
 import type {
   AdminPaymentNumbers,
   ChatMessageDoc,
@@ -1269,6 +1269,7 @@ interface EmbeddedAdminReply {
   id: string;
   senderId: string;
   senderName: string;
+  senderRole?: 'customer' | 'admin';
   text: string;
   createdAtMs: number;
 }
@@ -1375,7 +1376,7 @@ export function parseFallbackEmbeddedReplies(
       id: r.id || `rep_${r.createdAtMs}`,
       senderId: r.senderId || 'admin',
       senderName: r.senderName || 'Admin',
-      senderRole: 'admin' as const,
+      senderRole: r.senderRole === 'customer' ? ('customer' as const) : ('admin' as const),
       text: String(r.text || ''),
       createdAt: {
         toMillis: () => Number(r.createdAtMs || Date.now()),
@@ -1734,13 +1735,19 @@ export async function sendThreadMessage(params: {
   threadOwnerUid?: string;
   senderId: string;
   senderName: string;
+  senderEmail?: string;
   senderRole: 'customer' | 'admin';
   text: string;
 }): Promise<void> {
   const firestore = requireDb();
   const cleanText = params.text.trim();
   if (!cleanText) return;
-  const senderLabel = params.senderName || (params.senderRole === 'admin' ? 'Admin' : 'Customer');
+  const senderLabel =
+    params.senderName.trim() || (params.senderRole === 'admin' ? 'Admin' : 'Customer');
+  const resolvedEmail =
+    params.senderEmail?.trim() ||
+    auth?.currentUser?.email?.trim() ||
+    maskFallbackEmail(params.senderId);
 
   // Attempt 1: Native subcollection messages
   try {
@@ -1767,10 +1774,10 @@ export async function sendThreadMessage(params: {
       listingId: `${CHAT_MSG_LISTING_PREFIX}${params.parentId}`,
       listingTitle: `${params.senderRole}:${senderLabel}`,
       gameName: params.parentCollection,
-      price: 1,
+      price: 100,
       userId: params.threadOwnerUid || params.senderId,
       userName: senderLabel,
-      userEmail: '',
+      userEmail: resolvedEmail,
       contactInfo: params.senderId,
       requestType: 'inquiry',
       message: cleanText.slice(0, 1000),
@@ -1780,13 +1787,12 @@ export async function sendThreadMessage(params: {
     });
     return;
   } catch (err) {
-    if (!isPermissionDeniedError(err) || params.senderRole !== 'admin') {
+    if (!isPermissionDeniedError(err)) {
       throw err;
     }
   }
 
-  // Attempt 3 (Admin only if id_inquiries create requires userId == auth.uid):
-  // Embed reply directly into parent id_inquiries doc which Admin can always update.
+  // Attempt 3: Embed reply directly into parent id_inquiries doc if permitted
   const parentRef = doc(firestore, 'id_inquiries', params.parentId);
   const parentSnap = await getDoc(parentRef);
   if (!parentSnap.exists()) {
@@ -1808,6 +1814,7 @@ export async function sendThreadMessage(params: {
     id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     senderId: params.senderId,
     senderName: senderLabel,
+    senderRole: params.senderRole,
     text: cleanText.slice(0, 1000),
     createdAtMs: Date.now(),
   });
@@ -1820,10 +1827,9 @@ export async function sendThreadMessage(params: {
       updatedAt: serverTimestamp(),
     });
   } else {
-    const cleanOriginal = rawMsg.replace(
-      new RegExp(`\\n?${REPLIES_OPEN.replace('[', '\\[').replace(']', '\\]')}[\\s\\S]*?${REPLIES_CLOSE.replace('[', '\\[').replace(']', '\\]').replace('/', '\\/')}`, 'g'),
-      ''
-    );
+    const cleanOriginal = rawMsg
+      .replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '')
+      .trim();
     await updateDoc(parentRef, {
       message: `${cleanOriginal}\n${REPLIES_OPEN}${JSON.stringify(replies)}${REPLIES_CLOSE}`.trim(),
       updatedAt: serverTimestamp(),

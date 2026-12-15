@@ -1192,6 +1192,7 @@ export function IdMarketplaceView({
                 fallbackMessages={fallbackMessagesByThread[chatTarget.id]}
                 currentUserId={user.uid}
                 currentUserName={userProfile?.name || user.displayName || 'Customer'}
+                currentUserEmail={userProfile?.email || user.email || ''}
                 currentRole="customer"
                 title="Direct Chat with Admin"
                 onToast={onToast}

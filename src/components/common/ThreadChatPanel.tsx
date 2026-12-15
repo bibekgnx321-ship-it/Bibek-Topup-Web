@@ -12,6 +12,7 @@ export function ThreadChatPanel({
   fallbackMessages,
   currentUserId,
   currentUserName,
+  currentUserEmail,
   currentRole,
   dark = false,
   title = 'Live Chat',
@@ -23,6 +24,7 @@ export function ThreadChatPanel({
   fallbackMessages?: ChatMessageDoc[];
   currentUserId: string;
   currentUserName: string;
+  currentUserEmail?: string;
   currentRole: 'customer' | 'admin';
   dark?: boolean;
   title?: string;
@@ -49,6 +51,7 @@ export function ThreadChatPanel({
         threadOwnerUid,
         senderId: currentUserId,
         senderName: currentUserName,
+        senderEmail: currentUserEmail,
         senderRole: currentRole,
         text,
       });

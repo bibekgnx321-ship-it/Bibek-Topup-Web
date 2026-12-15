@@ -128,7 +128,9 @@ function parseInquiryBucket(
 
   for (const key of Object.keys(messagesByThread)) {
     messagesByThread[key].sort(
-      (a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0)
+      (a, b) =>
+        (a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) -
+        (b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER)
     );
   }
 
@@ -812,7 +814,11 @@ export function useThreadMessages(
     if (subMessages.length === 0) return fallbackMessages;
     const seen = new Set(subMessages.map((m) => m.id));
     const combined = [...subMessages, ...fallbackMessages.filter((m) => !seen.has(m.id))];
-    combined.sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+    combined.sort(
+      (a, b) =>
+        (a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) -
+        (b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER)
+    );
     return combined;
   }, [subMessages, fallbackMessages]);
 }
