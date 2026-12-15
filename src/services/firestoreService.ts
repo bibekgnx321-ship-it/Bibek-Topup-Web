@@ -49,7 +49,7 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
   const displayName =
     preferredName?.trim() ||
     user.displayName?.trim() ||
-    (user.phoneNumber ? `Player ${user.phoneNumber.slice(-4)}` : 'Customer');
+    'Customer';
 
   await setDoc(userRef, {
     userId: user.uid,
@@ -1228,3 +1228,195 @@ export async function adminDeleteMediaRecord(mediaId: string): Promise<void> {
   const firestore = requireDb();
   await deleteDoc(doc(firestore, 'media_uploads', mediaId));
 }
+
+// ================================
+// CUSTOMER ID SELL SUBMISSIONS & TWO-WAY CHAT
+// ================================
+
+export async function submitCustomerIdSellRequest(params: {
+  userId: string;
+  userName: string;
+  userEmail: string;
+  contactInfo: string;
+  gameName: string;
+  title: string;
+  rank: string;
+  level: string;
+  askingPrice: number;
+  lastPrice: number;
+  gmailBound: boolean;
+  gmailBindNote: string;
+  description: string;
+  videoUrl: string;
+  gmailBindScreenshot: CompressedScreenshot;
+  idScreenshots: CompressedScreenshot[];
+  videoClip?: { bytes: import('firebase/firestore').Bytes; sizeBytes: number; mimeType: string } | null;
+}): Promise<string> {
+  const firestore = requireDb();
+
+  if (!params.title.trim()) {
+    throw new Error('Please enter a title for your Free Fire ID.');
+  }
+  if (!params.contactInfo.trim()) {
+    throw new Error('Please enter your phone / WhatsApp / Telegram contact.');
+  }
+  const asking = Math.round(Number(params.askingPrice));
+  const last = Math.round(Number(params.lastPrice));
+  if (!Number.isFinite(asking) || asking < 50) {
+    throw new Error('Preferred asking price must be at least NPR 50.');
+  }
+  if (!Number.isFinite(last) || last < 50 || last > asking) {
+    throw new Error('Last acceptable price must be at least NPR 50 and not higher than your preferred rate.');
+  }
+  if (!params.gmailBound) {
+    throw new Error('ID requirement: Free Fire ID must be Gmail bound.');
+  }
+  if (!params.gmailBindScreenshot) {
+    throw new Error('Please upload the Gmail bind verification screenshot.');
+  }
+  if (!params.idScreenshots || params.idScreenshots.length === 0) {
+    throw new Error('Please upload at least 1 Free Fire ID screenshot.');
+  }
+
+  const reqRef = doc(collection(firestore, 'id_sell_requests'));
+  const batch = writeBatch(firestore);
+
+  batch.set(reqRef, {
+    userId: params.userId,
+    userName: params.userName || 'Customer',
+    userEmail: params.userEmail,
+    contactInfo: params.contactInfo.trim(),
+    gameName: params.gameName.trim() || 'Free Fire',
+    title: params.title.trim(),
+    rank: params.rank.trim(),
+    level: params.level.trim(),
+    askingPrice: asking,
+    lastPrice: last,
+    gmailBound: true,
+    gmailBindNote: params.gmailBindNote.trim(),
+    description: params.description.trim(),
+    videoUrl: params.videoUrl.trim(),
+    hasVideoClip: Boolean(params.videoClip),
+    screenshotCount: params.idScreenshots.length + 1,
+    status: 'pending',
+    adminNote: null,
+    publishedListingId: null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const mediaCol = collection(firestore, 'id_sell_requests', reqRef.id, 'media');
+  batch.set(doc(mediaCol), {
+    kind: 'gmail_bind',
+    mimeType: params.gmailBindScreenshot.mimeType,
+    sizeBytes: params.gmailBindScreenshot.sizeBytes,
+    mediaBlob: params.gmailBindScreenshot.bytes,
+    createdAt: serverTimestamp(),
+  });
+
+  for (const shot of params.idScreenshots.slice(0, 5)) {
+    batch.set(doc(mediaCol), {
+      kind: 'id_screenshot',
+      mimeType: shot.mimeType,
+      sizeBytes: shot.sizeBytes,
+      mediaBlob: shot.bytes,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  if (params.videoClip) {
+    batch.set(doc(mediaCol), {
+      kind: 'id_video',
+      mimeType: params.videoClip.mimeType,
+      sizeBytes: params.videoClip.sizeBytes,
+      mediaBlob: params.videoClip.bytes,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+  return reqRef.id;
+}
+
+export async function adminReviewIdSellRequest(params: {
+  requestId: string;
+  decision: 'approved' | 'rejected';
+  adminNote: string;
+  publishToMarket?: boolean;
+  listedPrice?: number;
+  showcaseImageDataUrls?: string[];
+}): Promise<string | null> {
+  const firestore = requireDb();
+  const reqRef = doc(firestore, 'id_sell_requests', params.requestId);
+  const reqSnap = await getDoc(reqRef);
+  if (!reqSnap.exists()) {
+    throw new Error('ID sell submission not found.');
+  }
+  const sub = reqSnap.data();
+
+  let publishedListingId: string | null = sub.publishedListingId || null;
+
+  if (params.decision === 'approved' && params.publishToMarket && !publishedListingId) {
+    const cleanPrice = Math.max(
+      50,
+      Math.round(Number(params.listedPrice || sub.askingPrice || 0))
+    );
+    // Keep total inline image payload comfortably under Firestore 1 MiB doc limit
+    const safeImages: string[] = [];
+    let runningChars = 0;
+    for (const url of params.showcaseImageDataUrls || []) {
+      if (runningChars + url.length > 680_000) break;
+      safeImages.push(url);
+      runningChars += url.length;
+    }
+
+    const listingRef = await addDoc(collection(firestore, 'game_ids'), {
+      title: String(sub.title || 'Free Fire Account'),
+      gameName: String(sub.gameName || 'Free Fire'),
+      price: cleanPrice,
+      rank: String(sub.rank || ''),
+      level: String(sub.level || ''),
+      description: String(sub.description || ''),
+      specifications: `Gmail Bind Verified${sub.gmailBindNote ? ` · ${sub.gmailBindNote}` : ''}`,
+      imageUrls: safeImages,
+      videoUrls: sub.videoUrl ? [String(sub.videoUrl)] : [],
+      status: 'available',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    publishedListingId = listingRef.id;
+  }
+
+  await updateDoc(reqRef, {
+    status: params.decision,
+    adminNote: params.adminNote.trim().slice(0, 400) || null,
+    ...(publishedListingId ? { publishedListingId } : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  return publishedListingId;
+}
+
+export async function sendThreadMessage(params: {
+  parentCollection: 'id_sell_requests' | 'id_inquiries';
+  parentId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'customer' | 'admin';
+  text: string;
+}): Promise<void> {
+  const firestore = requireDb();
+  const cleanText = params.text.trim();
+  if (!cleanText) return;
+  await addDoc(
+    collection(firestore, params.parentCollection, params.parentId, 'messages'),
+    {
+      senderId: params.senderId,
+      senderName: params.senderName || (params.senderRole === 'admin' ? 'Admin' : 'Customer'),
+      senderRole: params.senderRole,
+      text: cleanText.slice(0, 1000),
+      createdAt: serverTimestamp(),
+    }
+  );
+}
+

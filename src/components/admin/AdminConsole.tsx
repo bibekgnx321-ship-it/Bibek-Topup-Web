@@ -22,6 +22,7 @@ import type {
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellSubmission,
   MediaUploadDoc,
   OrderDoc,
   PaymentScreenshotDoc,
@@ -75,6 +76,7 @@ export function AdminConsole({
   paymentScreenshots,
   unpinCodes,
   allInquiries,
+  allIdSellRequests,
   mediaUploads,
   onExitAdmin,
   onToast,
@@ -94,6 +96,7 @@ export function AdminConsole({
   paymentScreenshots: PaymentScreenshotDoc[];
   unpinCodes: UnpinCodeDoc[];
   allInquiries: IdInquiryDoc[];
+  allIdSellRequests: IdSellSubmission[];
   mediaUploads: MediaUploadDoc[];
   onExitAdmin: () => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -104,6 +107,9 @@ export function AdminConsole({
   const pendingProofsCount = paymentScreenshots.filter((p) => p.status === 'pending').length;
   const pendingDepositsCount = allDeposits.filter((d) => d.status === 'pending').length;
   const pendingOrdersCount = allOrders.filter((o) => o.status === 'pending').length;
+  const pendingIdMarketCount =
+    allIdSellRequests.filter((s) => s.status === 'pending').length +
+    allInquiries.filter((i) => i.status === 'pending').length;
 
   return (
     <div className="min-h-screen bg-[#090B10] text-[#F8FAFC] flex flex-col lg:flex-row">
@@ -134,7 +140,9 @@ export function AdminConsole({
                     ? pendingDepositsCount
                     : tab.id === 'orders'
                       ? pendingOrdersCount
-                      : 0;
+                      : tab.id === 'id_market'
+                        ? pendingIdMarketCount
+                        : 0;
 
               return (
                 <button
@@ -261,6 +269,9 @@ export function AdminConsole({
             <AdminIdMarketPanel
               gameIds={gameIds}
               inquiries={allInquiries}
+              idSellRequests={allIdSellRequests}
+              adminUid={user.uid}
+              adminName={user.displayName || 'Admin'}
               adminEmail={adminEmail}
               onToast={onToast}
             />

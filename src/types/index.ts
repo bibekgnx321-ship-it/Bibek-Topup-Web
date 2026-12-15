@@ -221,6 +221,49 @@ export interface IdInquiryDoc {
   updatedAt?: Timestamp | null;
 }
 
+export interface IdSellAttachment {
+  id: string;
+  kind: 'gmail_bind' | 'id_screenshot' | 'id_video';
+  mimeType: string;
+  sizeBytes: number;
+  mediaBlob?: Bytes | Uint8Array;
+  createdAt?: Timestamp | null;
+}
+
+export interface IdSellSubmission {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  contactInfo: string;
+  gameName: string;
+  title: string;
+  rank: string;
+  level: string;
+  askingPrice: number;
+  lastPrice: number;
+  gmailBound: boolean;
+  gmailBindNote: string;
+  description: string;
+  videoUrl: string;
+  hasVideoClip: boolean;
+  screenshotCount: number;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote?: string | null;
+  publishedListingId?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ChatMessageDoc {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'customer' | 'admin';
+  text: string;
+  createdAt?: Timestamp | null;
+}
+
 export type CustomerTab = 'home' | 'tutorials' | 'add_money' | 'orders' | 'account';
 export type CustomerSubview =
   | { type: 'tabs' }
@@ -237,3 +280,4 @@ export type AdminTab =
   | 'proofs'
   | 'users'
   | 'media';
+

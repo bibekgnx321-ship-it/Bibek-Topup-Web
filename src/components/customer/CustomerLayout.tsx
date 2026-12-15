@@ -19,6 +19,7 @@ import type {
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellSubmission,
   OrderDoc,
   ServiceDoc,
   TutorialDoc,
@@ -59,6 +60,7 @@ export function CustomerLayout({
   myOrders,
   myDeposits,
   myIdInquiries,
+  myIdSellRequests,
   activeTab,
   subview,
   pendingUploadOrderId,
@@ -84,6 +86,7 @@ export function CustomerLayout({
   myOrders: OrderDoc[];
   myDeposits: DepositDoc[];
   myIdInquiries: IdInquiryDoc[];
+  myIdSellRequests: IdSellSubmission[];
   activeTab: CustomerTab;
   subview: CustomerSubview;
   pendingUploadOrderId: string | null;
@@ -226,6 +229,7 @@ export function CustomerLayout({
           <IdMarketplaceView
             gameIds={gameIds}
             myInquiries={myIdInquiries}
+            mySellRequests={myIdSellRequests}
             user={user}
             userProfile={userProfile}
             onBack={() => onChangeSubview({ type: 'tabs' })}

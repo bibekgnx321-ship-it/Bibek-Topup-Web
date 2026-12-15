@@ -6,10 +6,13 @@ import {
   Copy,
   Edit3,
   Eye,
+  MailCheck,
+  MessageSquare,
   Play,
   Plus,
   Search,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -33,6 +36,7 @@ import type {
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellSubmission,
   MediaSection,
   MediaUploadDoc,
   OrderDoc,
@@ -43,6 +47,8 @@ import type {
 } from '../../types';
 import { formatNpr, formatTimestamp } from '../../utils/format';
 import { SafeImage, VideoPlayerModal } from '../common/BrandAndHelpers';
+import { ThreadChatPanel } from '../common/ThreadChatPanel';
+import { AdminIdSellReviewModal } from './AdminIdSellReviewModal';
 import {
   DriveUploadButton,
   ScreenshotThumb,
@@ -422,11 +428,17 @@ export function AdminSettingsPanel({
 export function AdminIdMarketPanel({
   gameIds,
   inquiries,
+  idSellRequests,
+  adminUid,
+  adminName,
   adminEmail,
   onToast,
 }: {
   gameIds: GameIdListing[];
   inquiries: IdInquiryDoc[];
+  idSellRequests: IdSellSubmission[];
+  adminUid: string;
+  adminName: string;
   adminEmail: string;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -441,6 +453,9 @@ export function AdminIdMarketPanel({
   const [imageUrlsText, setImageUrlsText] = useState('');
   const [videoUrlsText, setVideoUrlsText] = useState('');
   const [status, setStatus] = useState<'available' | 'sold'>('available');
+  const [sellFilter, setSellFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [reviewSubmission, setReviewSubmission] = useState<IdSellSubmission | null>(null);
+  const [inquiryChatTarget, setInquiryChatTarget] = useState<IdInquiryDoc | null>(null);
 
   const resetForm = () => {
     setEditingId(null);
@@ -493,8 +508,116 @@ export function AdminIdMarketPanel({
     setStatus(g.status);
   };
 
+  const visibleSellRequests = idSellRequests.filter((s) =>
+    sellFilter === 'all' ? true : s.status === sellFilter
+  );
+
   return (
     <div className="space-y-6">
+      {/* Customer ID Sell Requests Queue */}
+      <div className="rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
+              <MailCheck className="w-4 h-4 text-[#10B981]" />
+              <span>Customer Free Fire ID Sell Submissions ({idSellRequests.length})</span>
+            </h3>
+            <p className="text-xs text-[#94A3B8] mt-0.5">
+              Inspect Gmail bind proof, ID screenshots/videos, preferred vs last price, approve/reject, and chat live with the seller.
+            </p>
+          </div>
+          <div className="flex gap-1.5">
+            {(['pending', 'approved', 'rejected', 'all'] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setSellFilter(f)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
+                  sellFilter === f
+                    ? 'bg-[#F59E0B] text-[#090B10]'
+                    : 'bg-[#090B10] text-[#94A3B8] border border-[#282E42]'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {visibleSellRequests.length === 0 ? (
+          <p className="text-xs text-[#94A3B8] py-4 text-center">
+            No {sellFilter === 'all' ? '' : sellFilter} customer ID sell submissions.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {visibleSellRequests.map((req) => (
+              <div
+                key={req.id}
+                className="p-4 rounded-xl bg-[#090B10] border border-[#282E42] flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-bold text-[#F59E0B]">{req.gameName}</span>
+                      <h4 className="text-sm font-bold text-[#F8FAFC]">{req.title}</h4>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold capitalize px-2 py-0.5 rounded-md shrink-0 ${
+                        req.status === 'approved'
+                          ? 'bg-[#10B981]/20 text-emerald-300'
+                          : req.status === 'rejected'
+                            ? 'bg-[#E11D48]/20 text-rose-300'
+                            : 'bg-[#F59E0B]/20 text-amber-300'
+                      }`}
+                    >
+                      {req.status}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    <span className="text-[#94A3B8]">
+                      Rate:{' '}
+                      <strong className="font-mono text-[#10B981]">
+                        {formatNpr(req.askingPrice)}
+                      </strong>
+                    </span>
+                    <span className="text-[#94A3B8]">
+                      Last Price:{' '}
+                      <strong className="font-mono text-[#F59E0B]">
+                        {formatNpr(req.lastPrice)}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Seller: <strong className="text-[#F8FAFC]">{req.userName}</strong> ·{' '}
+                    <span className="font-mono">{req.contactInfo}</span>
+                  </p>
+                  <p className="text-[11px] text-emerald-300">
+                    Gmail Bound: Yes · {req.screenshotCount} proof(s)
+                    {req.videoUrl || req.hasVideoClip ? ' + Video' : ''}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#282E42]">
+                  <span className="text-[10px] text-[#94A3B8]">
+                    {formatTimestamp(req.createdAt)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReviewSubmission(req)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Inspect, Approve &amp; Chat</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <form
           onSubmit={handleSave}
@@ -706,22 +829,32 @@ export function AdminIdMarketPanel({
                         <p className="text-xs text-slate-300 mt-1">{inq.message}</p>
                       )}
                     </div>
-                    <select
-                      value={inq.status}
-                      onChange={async (e) => {
-                        await adminUpdateInquiryStatus(
-                          inq.id,
-                          e.target.value as IdInquiryDoc['status']
-                        );
-                        onToast('success', 'Inquiry status updated.');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-[#1C2130] border border-[#282E42] text-xs text-[#F8FAFC]"
-                    >
-                      <option value="pending">pending</option>
-                      <option value="contacted">contacted</option>
-                      <option value="completed">completed</option>
-                      <option value="rejected">rejected</option>
-                    </select>
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <select
+                        value={inq.status}
+                        onChange={async (e) => {
+                          await adminUpdateInquiryStatus(
+                            inq.id,
+                            e.target.value as IdInquiryDoc['status']
+                          );
+                          onToast('success', 'Inquiry status updated.');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#1C2130] border border-[#282E42] text-xs text-[#F8FAFC]"
+                      >
+                        <option value="pending">pending</option>
+                        <option value="contacted">contacted</option>
+                        <option value="completed">completed</option>
+                        <option value="rejected">rejected</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setInquiryChatTarget(inq)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1C2130] border border-[#282E42] hover:border-[#F59E0B] text-[11px] font-semibold text-[#F59E0B]"
+                      >
+                        <MessageSquare className="w-3 h-3" />
+                        <span>Chat</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -732,6 +865,54 @@ export function AdminIdMarketPanel({
           </div>
         </div>
       </div>
+
+      {reviewSubmission && (
+        <AdminIdSellReviewModal
+          submission={reviewSubmission}
+          adminUid={adminUid}
+          adminName={adminName}
+          onClose={() => setReviewSubmission(null)}
+          onToast={onToast}
+        />
+      )}
+
+      {inquiryChatTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-[#131620] border border-[#282E42] rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-[#282E42] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#F59E0B]">Buyer Inquiry Chat</p>
+                <h3 className="text-sm font-bold text-[#F8FAFC] truncate">
+                  {inquiryChatTarget.listingTitle} · {inquiryChatTarget.userName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInquiryChatTarget(null)}
+                className="p-1 text-[#94A3B8] hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3">
+              <ThreadChatPanel
+                parentCollection="id_inquiries"
+                parentId={inquiryChatTarget.id}
+                currentUserId={adminUid}
+                currentUserName={adminName}
+                currentRole="admin"
+                dark
+                title={`Chat with ${inquiryChatTarget.userName}`}
+                onToast={onToast}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

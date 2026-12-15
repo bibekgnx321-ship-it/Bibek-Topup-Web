@@ -13,10 +13,13 @@ import type {
   AdminPaymentNumbers,
   BannerDoc,
   CategoryDoc,
+  ChatMessageDoc,
   DepositDoc,
   GameIdListing,
   GeneralSettings,
   IdInquiryDoc,
+  IdSellAttachment,
+  IdSellSubmission,
   MediaUploadDoc,
   OrderDoc,
   PaymentScreenshotDoc,
@@ -239,6 +242,7 @@ export function useCustomerData(user: User | null) {
   const [myOrders, setMyOrders] = useState<OrderDoc[]>([]);
   const [myDeposits, setMyDeposits] = useState<DepositDoc[]>([]);
   const [myIdInquiries, setMyIdInquiries] = useState<IdInquiryDoc[]>([]);
+  const [myIdSellRequests, setMyIdSellRequests] = useState<IdSellSubmission[]>([]);
 
   useEffect(() => {
     if (!db || !user) {
@@ -246,6 +250,7 @@ export function useCustomerData(user: User | null) {
       setMyOrders([]);
       setMyDeposits([]);
       setMyIdInquiries([]);
+      setMyIdSellRequests([]);
       return;
     }
 
@@ -318,10 +323,25 @@ export function useCustomerData(user: User | null) {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'id_sell_requests'), where('userId', '==', user.uid)),
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<IdSellSubmission, 'id'>),
+          }));
+          list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+          setMyIdSellRequests(list);
+        },
+        () => {}
+      )
+    );
+
     return () => unsubs.forEach((u) => u());
   }, [user]);
 
-  return { userProfile, myOrders, myDeposits, myIdInquiries };
+  return { userProfile, myOrders, myDeposits, myIdInquiries, myIdSellRequests };
 }
 
 export function useServiceProducts(serviceId: string | null | undefined) {
@@ -401,6 +421,7 @@ export function useAdminData(enabled: boolean) {
   const [paymentScreenshots, setPaymentScreenshots] = useState<PaymentScreenshotDoc[]>([]);
   const [unpinCodes, setUnpinCodes] = useState<UnpinCodeDoc[]>([]);
   const [allInquiries, setAllInquiries] = useState<IdInquiryDoc[]>([]);
+  const [allIdSellRequests, setAllIdSellRequests] = useState<IdSellSubmission[]>([]);
   const [mediaUploads, setMediaUploads] = useState<MediaUploadDoc[]>([]);
 
   useEffect(() => {
@@ -411,6 +432,7 @@ export function useAdminData(enabled: boolean) {
       setPaymentScreenshots([]);
       setUnpinCodes([]);
       setAllInquiries([]);
+      setAllIdSellRequests([]);
       setMediaUploads([]);
       return;
     }
@@ -529,6 +551,21 @@ export function useAdminData(enabled: boolean) {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'id_sell_requests'), orderBy('createdAt', 'desc')),
+        (snap) => {
+          setAllIdSellRequests(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<IdSellSubmission, 'id'>),
+            }))
+          );
+        },
+        () => {}
+      )
+    );
+
     return () => unsubs.forEach((u) => u());
   }, [enabled]);
 
@@ -539,6 +576,66 @@ export function useAdminData(enabled: boolean) {
     paymentScreenshots,
     unpinCodes,
     allInquiries,
+    allIdSellRequests,
     mediaUploads,
   };
 }
+
+export function useIdSellAttachments(requestId: string | null | undefined) {
+  const [attachments, setAttachments] = useState<IdSellAttachment[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!db || !requestId) {
+      setAttachments([]);
+      return;
+    }
+    setLoading(true);
+    const unsub = onSnapshot(
+      query(collection(db, 'id_sell_requests', requestId, 'media'), orderBy('createdAt', 'asc')),
+      (snap) => {
+        setAttachments(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<IdSellAttachment, 'id'>),
+          }))
+        );
+        setLoading(false);
+      },
+      () => setLoading(false)
+    );
+    return () => unsub();
+  }, [requestId]);
+
+  return { attachments, loading };
+}
+
+export function useThreadMessages(
+  parentCollection: 'id_sell_requests' | 'id_inquiries',
+  parentId: string | null | undefined
+) {
+  const [messages, setMessages] = useState<ChatMessageDoc[]>([]);
+
+  useEffect(() => {
+    if (!db || !parentId) {
+      setMessages([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, parentCollection, parentId, 'messages'), orderBy('createdAt', 'asc')),
+      (snap) => {
+        setMessages(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ChatMessageDoc, 'id'>),
+          }))
+        );
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [parentCollection, parentId]);
+
+  return messages;
+}
+

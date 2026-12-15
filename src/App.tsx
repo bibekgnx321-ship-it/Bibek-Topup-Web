@@ -112,6 +112,7 @@ export default function App() {
           paymentScreenshots={adminData.paymentScreenshots}
           unpinCodes={adminData.unpinCodes}
           allInquiries={adminData.allInquiries}
+          allIdSellRequests={adminData.allIdSellRequests}
           mediaUploads={adminData.mediaUploads}
           onExitAdmin={() => setViewMode('customer')}
           onToast={pushToast}
@@ -133,6 +134,7 @@ export default function App() {
           myOrders={customerData.myOrders}
           myDeposits={customerData.myDeposits}
           myIdInquiries={customerData.myIdInquiries}
+          myIdSellRequests={customerData.myIdSellRequests}
           activeTab={activeTab}
           subview={subview}
           pendingUploadOrderId={pendingUploadOrderId}

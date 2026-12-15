@@ -1,6 +1,8 @@
 import { Bytes } from 'firebase/firestore';
 
 export const MAX_SCREENSHOT_BYTES = 720 * 1024; // 720 KB safely under Firestore 1 MiB limit
+export const MAX_ID_SCREENSHOT_BYTES = 240 * 1024; // 240 KB per ID screenshot
+export const MAX_VIDEO_CLIP_BYTES = 650 * 1024; // 650 KB max direct video clip in Firestore
 const MAX_DIMENSION = 1280;
 
 export interface CompressedScreenshot {
@@ -11,7 +13,19 @@ export interface CompressedScreenshot {
   previewDataUrl: string;
 }
 
-export async function compressPaymentScreenshot(file: File): Promise<CompressedScreenshot> {
+export interface EncodedVideoClip {
+  bytes: Bytes;
+  sizeBytes: number;
+  mimeType: string;
+  previewObjectUrl: string;
+  fileName: string;
+}
+
+export async function compressImageWithLimit(
+  file: File,
+  maxBytes: number = MAX_SCREENSHOT_BYTES,
+  maxDim: number = MAX_DIMENSION
+): Promise<CompressedScreenshot> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file (PNG, JPG, or WEBP).');
   }
@@ -28,8 +42,8 @@ export async function compressPaymentScreenshot(file: File): Promise<CompressedS
     let width = img.naturalWidth || img.width;
     let height = img.naturalHeight || img.height;
 
-    if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
-      const ratio = Math.min(MAX_DIMENSION / width, MAX_DIMENSION / height);
+    if (width > maxDim || height > maxDim) {
+      const ratio = Math.min(maxDim / width, maxDim / height);
       width = Math.max(1, Math.round(width * ratio));
       height = Math.max(1, Math.round(height * ratio));
     }
@@ -43,7 +57,7 @@ export async function compressPaymentScreenshot(file: File): Promise<CompressedS
     const qualities = [0.82, 0.72, 0.62, 0.5, 0.4, 0.3, 0.22];
     let scale = 1;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       const targetW = Math.max(1, Math.round(width * scale));
       const targetH = Math.max(1, Math.round(height * scale));
       canvas.width = targetW;
@@ -57,7 +71,7 @@ export async function compressPaymentScreenshot(file: File): Promise<CompressedS
           canvas.toBlob(resolve, 'image/jpeg', q)
         );
         if (!blob) continue;
-        if (blob.size <= MAX_SCREENSHOT_BYTES) {
+        if (blob.size <= maxBytes) {
           const buf = await blob.arrayBuffer();
           const uint8 = new Uint8Array(buf);
           const previewDataUrl = await blobToDataUrl(blob);
@@ -70,15 +84,41 @@ export async function compressPaymentScreenshot(file: File): Promise<CompressedS
           };
         }
       }
-      scale *= 0.75;
+      scale *= 0.72;
     }
 
     throw new Error(
-      'Screenshot could not be compressed under 720 KB. Please crop or select a smaller image.'
+      `Screenshot could not be compressed under ${Math.round(maxBytes / 1024)} KB. Please select a smaller image.`
     );
   } finally {
     URL.revokeObjectURL(bitmapUrl);
   }
+}
+
+export function compressPaymentScreenshot(file: File): Promise<CompressedScreenshot> {
+  return compressImageWithLimit(file, MAX_SCREENSHOT_BYTES, MAX_DIMENSION);
+}
+
+export async function encodeBoundedVideoClip(file: File): Promise<EncodedVideoClip> {
+  if (!file.type.startsWith('video/')) {
+    throw new Error('Please choose a valid video file (MP4 or WebM).');
+  }
+  if (file.size > MAX_VIDEO_CLIP_BYTES) {
+    throw new Error(
+      'Video file is larger than 650 KB. Please paste a Google Drive / YouTube / MP4 link in the Video Link field instead.'
+    );
+  }
+  const buf = await file.arrayBuffer();
+  const uint8 = new Uint8Array(buf);
+  const mimeType = file.type || 'video/mp4';
+  const blob = new Blob([uint8], { type: mimeType });
+  return {
+    bytes: Bytes.fromUint8Array(uint8),
+    sizeBytes: uint8.byteLength,
+    mimeType,
+    previewObjectUrl: URL.createObjectURL(blob),
+    fileName: file.name,
+  };
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -104,7 +144,7 @@ export function firestoreBytesToImageUrl(
     } else if (typeof (raw as Bytes).toBase64 === 'function') {
       return `data:${mimeType};base64,${(raw as Bytes).toBase64()}`;
     } else if (typeof raw === 'string') {
-      if (raw.startsWith('data:image/')) return raw;
+      if (raw.startsWith('data:')) return raw;
       return `data:${mimeType};base64,${raw}`;
     }
     if (!uint8 || uint8.byteLength === 0) return null;
@@ -112,6 +152,31 @@ export function firestoreBytesToImageUrl(
     copy.set(uint8);
     const blob = new Blob([copy.buffer], { type: mimeType });
     return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+export function firestoreBytesToDataUrl(
+  raw: unknown,
+  mimeType = 'image/jpeg'
+): string | null {
+  if (!raw) return null;
+  try {
+    if (typeof (raw as Bytes).toBase64 === 'function') {
+      return `data:${mimeType};base64,${(raw as Bytes).toBase64()}`;
+    }
+    if (raw instanceof Uint8Array) {
+      let binary = '';
+      for (let i = 0; i < raw.byteLength; i++) {
+        binary += String.fromCharCode(raw[i]);
+      }
+      return `data:${mimeType};base64,${btoa(binary)}`;
+    }
+    if (typeof raw === 'string') {
+      return raw.startsWith('data:') ? raw : `data:${mimeType};base64,${raw}`;
+    }
+    return null;
   } catch {
     return null;
   }

@@ -204,7 +204,7 @@ export function HomeTab({
                 ONLINE ID BUY & SELL
               </h2>
               <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                Browse verified gaming accounts with photos, video showcases & direct admin escrow.
+                Buy verified accounts or sell your Gmail-bound Free Fire ID with photos, video &amp; live Admin chat.
               </p>
             </div>
 

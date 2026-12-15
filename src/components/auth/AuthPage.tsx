@@ -1,33 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ConfirmationResult,
   GoogleAuthProvider,
-  RecaptchaVerifier,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPhoneNumber,
   signInWithPopup,
   signInWithRedirect,
   updateProfile,
 } from 'firebase/auth';
-import {
-  ArrowLeft,
-  ChevronDown,
-  Lock,
-  Mail,
-  Phone,
-  Search,
-  ShieldCheck,
-  User as UserIcon,
-  X,
-} from 'lucide-react';
+import { Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react';
 import { auth } from '../../config/firebase';
-import { COUNTRY_DIAL_CODES, type CountryDialCode } from '../../data/countries';
 import { ensureUserProfile } from '../../services/firestoreService';
-import { normalizePhoneToE164 } from '../../utils/format';
 
-type AuthMethod = 'phone' | 'email';
 type AuthMode = 'signin' | 'signup';
 
 export function AuthPage({
@@ -38,26 +22,7 @@ export function AuthPage({
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [mode, setMode] = useState<AuthMode>('signin');
-  const [method, setMethod] = useState<AuthMethod>('phone');
 
-  // Phone OTP state
-  const [selectedCountry, setSelectedCountry] = useState<CountryDialCode>(
-    COUNTRY_DIAL_CODES[0]
-  );
-  const [customDialCode, setCustomDialCode] = useState('');
-  const [showCountryModal, setShowCountryModal] = useState(false);
-  const [countrySearch, setCountrySearch] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [phoneFullName, setPhoneFullName] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
-  const [resendSeconds, setResendSeconds] = useState(0);
-  const [confirmationResult, setConfirmationResult] =
-    useState<ConfirmationResult | null>(null);
-  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
-  const recaptchaContainerId = 'bibek-recaptcha-container';
-
-  // Email Auth state
   const [emailFullName, setEmailFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -65,105 +30,6 @@ export function AuthPage({
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (resendSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setResendSeconds((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendSeconds]);
-
-  useEffect(() => {
-    return () => {
-      if (recaptchaRef.current) {
-        try {
-          recaptchaRef.current.clear();
-        } catch {
-          // ignore cleanup
-        }
-        recaptchaRef.current = null;
-      }
-    };
-  }, []);
-
-  const activeDialCode = customDialCode.trim()
-    ? customDialCode.trim().startsWith('+')
-      ? customDialCode.trim()
-      : `+${customDialCode.trim()}`
-    : selectedCountry.dialCode;
-
-  const getOrCreateRecaptcha = () => {
-    if (!auth) throw new Error('Firebase Auth is not configured.');
-    if (recaptchaRef.current) {
-      try {
-        recaptchaRef.current.clear();
-      } catch {
-        // ignore
-      }
-      recaptchaRef.current = null;
-    }
-    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
-      size: 'invisible',
-    });
-    recaptchaRef.current = verifier;
-    return verifier;
-  };
-
-  const handleSendOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setErrorMsg(null);
-    if (!auth) return;
-
-    const e164 = normalizePhoneToE164(activeDialCode, phoneInput);
-    if (!/^\+[1-9][0-9]{6,14}$/.test(e164)) {
-      setErrorMsg('Please enter a valid phone number (e.g. 98XXXXXXXX for Nepal).');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const verifier = getOrCreateRecaptcha();
-      const result = await signInWithPhoneNumber(auth, e164, verifier);
-      setConfirmationResult(result);
-      setOtpSent(true);
-      setResendSeconds(60);
-      onToast('success', `OTP verification code sent to ${e164}.`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send OTP.';
-      setErrorMsg(message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    if (!confirmationResult) {
-      setErrorMsg('Session expired. Please request a new OTP.');
-      return;
-    }
-    if (otpCode.trim().length !== 6) {
-      setErrorMsg('Enter the 6-digit OTP code.');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const cred = await confirmationResult.confirm(otpCode.trim());
-      if (mode === 'signup' && phoneFullName.trim().length >= 2) {
-        await updateProfile(cred.user, { displayName: phoneFullName.trim() });
-      }
-      await ensureUserProfile(cred.user, phoneFullName);
-      onToast('success', 'Signed in successfully!');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Invalid OTP code.';
-      setErrorMsg(message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -241,7 +107,10 @@ export function AuthPage({
       onToast('success', 'Signed in with Google.');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
         await signInWithRedirect(auth, provider);
         return;
       }
@@ -250,16 +119,6 @@ export function AuthPage({
       setBusy(false);
     }
   };
-
-  const filteredCountries = COUNTRY_DIAL_CODES.filter((c) => {
-    const q = countrySearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.dialCode.includes(q) ||
-      c.iso.toLowerCase().includes(q)
-    );
-  });
 
   return (
     <div className="min-h-screen bg-[#090B10] text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
@@ -313,40 +172,6 @@ export function AuthPage({
             </button>
           </div>
 
-          {/* Method Switcher (Phone OTP vs Email) */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setMethod('phone');
-                setErrorMsg(null);
-              }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                method === 'phone'
-                  ? 'bg-[#1C2130] border-[#F59E0B] text-[#F59E0B]'
-                  : 'bg-[#090B10] border-[#282E42] text-[#94A3B8] hover:text-white'
-              }`}
-            >
-              <Phone className="w-4 h-4" />
-              <span>Phone OTP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMethod('email');
-                setErrorMsg(null);
-              }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                method === 'email'
-                  ? 'bg-[#1C2130] border-[#F59E0B] text-[#F59E0B]'
-                  : 'bg-[#090B10] border-[#282E42] text-[#94A3B8] hover:text-white'
-              }`}
-            >
-              <Mail className="w-4 h-4" />
-              <span>Email & Password</span>
-            </button>
-          </div>
-
           {errorMsg && (
             <div
               role="alert"
@@ -356,138 +181,15 @@ export function AuthPage({
             </div>
           )}
 
-          {/* METHOD 1: PHONE OTP */}
-          {method === 'phone' && (
-            <>
-              {!otpSent ? (
-                <form onSubmit={handleSendOtp} className="space-y-4">
-                  {mode === 'signup' && (
-                    <div>
-                      <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
-                        Full Name (Optional)
-                      </label>
-                      <div className="relative">
-                        <UserIcon className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={phoneFullName}
-                          onChange={(e) => setPhoneFullName(e.target.value)}
-                          placeholder="Your full name"
-                          className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
-                      Phone Number
-                    </label>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowCountryModal(true)}
-                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#1C2130] border border-[#282E42] text-sm font-medium text-[#F8FAFC] hover:border-[#F59E0B] transition-colors"
-                      >
-                        <span>{selectedCountry.flag}</span>
-                        <span className="font-mono text-xs">{activeDialCode}</span>
-                        <ChevronDown className="w-3.5 h-3.5 text-[#94A3B8]" />
-                      </button>
-
-                      <input
-                        type="tel"
-                        required
-                        value={phoneInput}
-                        onChange={(e) => setPhoneInput(e.target.value)}
-                        placeholder="98XXXXXXXX"
-                        className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm font-mono text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
-                      />
-                    </div>
-                    <p className="text-[11px] text-[#94A3B8] mt-1.5">
-                      Default Nepal (+977). Leading zeros are automatically normalized.
-                    </p>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full py-3 rounded-xl bg-[#F59E0B] text-[#090B10] font-bold text-sm hover:bg-amber-400 disabled:opacity-50 transition-colors"
-                  >
-                    {busy ? 'Sending OTP...' : 'Send 6-Digit OTP'}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyOtp} className="space-y-4">
-                  <div className="flex items-center justify-between text-xs text-[#94A3B8]">
-                    <span>
-                      Code sent to{' '}
-                      <strong className="font-mono text-[#F8FAFC]">
-                        {normalizePhoneToE164(activeDialCode, phoneInput)}
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpSent(false);
-                        setOtpCode('');
-                        setErrorMsg(null);
-                      }}
-                      className="inline-flex items-center gap-1 text-[#F59E0B] hover:underline font-medium"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      Change Number
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
-                      6-Digit Verification Code
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
-                      placeholder="123456"
-                      className="w-full px-4 py-3 rounded-xl bg-[#090B10] border border-[#282E42] text-center font-mono text-xl tracking-[0.4em] text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy || otpCode.length !== 6}
-                    className="w-full py-3 rounded-xl bg-[#10B981] text-[#090B10] font-bold text-sm hover:bg-emerald-400 disabled:opacity-50 transition-colors"
-                  >
-                    {busy ? 'Verifying...' : 'Verify & Continue'}
-                  </button>
-
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      disabled={resendSeconds > 0 || busy}
-                      onClick={() => handleSendOtp()}
-                      className="text-xs font-medium text-[#94A3B8] hover:text-[#F59E0B] disabled:opacity-50"
-                    >
-                      {resendSeconds > 0
-                        ? `Resend OTP in ${resendSeconds}s`
-                        : 'Resend OTP Code'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </>
-          )}
-
-          {/* METHOD 2: EMAIL & PASSWORD */}
-          {method === 'email' && (
-            <form onSubmit={handleEmailSubmit} className="space-y-3.5">
-              {mode === 'signup' && (
-                <div>
-                  <label className="block text-xs font-medium text-[#94A3B8] mb-1">
-                    Full Name
-                  </label>
+          {/* Email & Password Auth */}
+          <form onSubmit={handleEmailSubmit} className="space-y-3.5">
+            {mode === 'signup' && (
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1">
+                  Full Name
+                </label>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     required
@@ -495,57 +197,63 @@ export function AuthPage({
                     value={emailFullName}
                     onChange={(e) => setEmailFullName(e.target.value)}
                     placeholder="Bibek Gurung"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
                   />
                 </div>
-              )}
+              </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-medium text-[#94A3B8] mb-1">
-                  Email Address
-                </label>
+            <div>
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="player@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
                 />
               </div>
+            </div>
 
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-[#94A3B8]">Password</label>
+                {mode === 'signin' && (
+                  <button
+                    type="button"
+                    onClick={handleForgotPassword}
+                    className="text-xs text-[#F59E0B] hover:underline"
+                  >
+                    Forgot Password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
+                />
+              </div>
+            </div>
+
+            {mode === 'signup' && (
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-[#94A3B8]">Password</label>
-                  {mode === 'signin' && (
-                    <button
-                      type="button"
-                      onClick={handleForgotPassword}
-                      className="text-xs text-[#F59E0B] hover:underline"
-                    >
-                      Forgot Password?
-                    </button>
-                  )}
-                </div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1">
+                  Confirm Password
+                </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
-                  />
-                </div>
-              </div>
-
-              {mode === 'signup' && (
-                <div>
-                  <label className="block text-xs font-medium text-[#94A3B8] mb-1">
-                    Confirm Password
-                  </label>
                   <input
                     type="password"
                     required
@@ -553,24 +261,24 @@ export function AuthPage({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter password"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] placeholder:text-slate-600 focus:outline-none focus:border-[#F59E0B]"
                   />
                 </div>
-              )}
+              </div>
+            )}
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-3 rounded-xl bg-[#F59E0B] text-[#090B10] font-bold text-sm hover:bg-amber-400 disabled:opacity-50 transition-colors"
-              >
-                {busy
-                  ? 'Please wait...'
-                  : mode === 'signin'
-                    ? 'Sign In with Email'
-                    : 'Create Account'}
-              </button>
-            </form>
-          )}
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 rounded-xl bg-[#F59E0B] text-[#090B10] font-bold text-sm hover:bg-amber-400 disabled:opacity-50 transition-colors"
+            >
+              {busy
+                ? 'Please wait...'
+                : mode === 'signin'
+                  ? 'Sign In with Email'
+                  : 'Create Account'}
+            </button>
+          </form>
 
           {/* Divider */}
           <div className="relative flex items-center py-1">
@@ -579,7 +287,7 @@ export function AuthPage({
             <div className="grow border-t border-[#282E42]" />
           </div>
 
-          {/* METHOD 3: GOOGLE SIGN-IN */}
+          {/* Sign in with Google */}
           <button
             type="button"
             disabled={busy}
@@ -606,90 +314,8 @@ export function AuthPage({
             </svg>
             <span>Sign in with Google</span>
           </button>
-
-          <div id={recaptchaContainerId} />
         </div>
       </div>
-
-      {/* Country Dial Code Search Modal */}
-      {showCountryModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Select Country Dial Code"
-        >
-          <div className="bg-[#131620] border border-[#282E42] rounded-2xl max-w-md w-full overflow-hidden shadow-2xl flex flex-col max-h-[82vh]">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#282E42]">
-              <h2 className="text-sm font-bold text-[#F8FAFC]">Select Country Dial Code</h2>
-              <button
-                type="button"
-                onClick={() => setShowCountryModal(false)}
-                className="p-1 rounded-lg text-[#94A3B8] hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3 border-b border-[#282E42]">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={countrySearch}
-                  onChange={(e) => setCountrySearch(e.target.value)}
-                  placeholder="Search country or +dial code..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={customDialCode}
-                  onChange={(e) => setCustomDialCode(e.target.value)}
-                  placeholder="Custom dial code (e.g. +977)"
-                  className="flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] text-xs font-mono text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
-                />
-                {customDialCode && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCountryModal(false)}
-                    className="px-3 py-2 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold"
-                  >
-                    Use
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="overflow-y-auto divide-y divide-[#282E42]/60">
-              {filteredCountries.map((c) => (
-                <button
-                  key={`${c.iso}_${c.dialCode}`}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCountry(c);
-                    setCustomDialCode('');
-                    setShowCountryModal(false);
-                  }}
-                  className="w-full flex items-center justify-between px-5 py-3 text-left hover:bg-[#1C2130] transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="text-lg">{c.flag}</span>
-                    <div>
-                      <p className="text-sm font-medium text-[#F8FAFC]">{c.name}</p>
-                      <p className="text-[11px] text-[#94A3B8]">{c.iso}</p>
-                    </div>
-                  </div>
-                  <span className="font-mono text-sm font-semibold text-[#F59E0B]">
-                    {c.dialCode}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

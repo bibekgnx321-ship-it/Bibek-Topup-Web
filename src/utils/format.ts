@@ -111,18 +111,7 @@ export function resolvePlayableVideoUrl(rawUrl: string): {
   return { kind: 'external', url: clean };
 }
 
-export function normalizePhoneToE164(dialCode: string, rawPhone: string): string {
-  const trimmed = rawPhone.trim().replace(/[\s()-]/g, '');
-  if (trimmed.startsWith('+')) {
-    return '+' + trimmed.slice(1).replace(/[^0-9]/g, '');
-  }
-  const cleanDial = dialCode.startsWith('+')
-    ? '+' + dialCode.slice(1).replace(/[^0-9]/g, '')
-    : '+' + dialCode.replace(/[^0-9]/g, '');
-  const cleanLocal = trimmed.replace(/[^0-9]/g, '').replace(/^0+/, '');
-  return `${cleanDial}${cleanLocal}`;
+export function maskFallbackEmail(userId: string): string {
+  return `user_${userId.slice(0, 8)}@bibektopup.local`;
 }
 
-export function maskFallbackEmail(userId: string): string {
-  return `phone_${userId.slice(0, 8)}@bibektopup.local`;
-}
