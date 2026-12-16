@@ -17,6 +17,7 @@ import {
 } from './hooks/useFirestoreData';
 import { ensureUserProfile } from './services/firestoreService';
 import type { CustomerSubview, CustomerTab } from './types';
+import { clearDriveAccessToken } from './utils/driveUpload';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -51,7 +52,18 @@ export default function App() {
           return ensureUserProfile(res.user);
         }
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        const code = (err as { code?: string })?.code || '';
+        if (
+          code !== 'auth/popup-closed-by-user' &&
+          code !== 'auth/cancelled-popup-request'
+        ) {
+          pushToast(
+            'error',
+            err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.'
+          );
+        }
+      });
 
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -62,13 +74,17 @@ export default function App() {
           // ignore if offline; real-time listener will retry
         }
       } else {
+        clearDriveAccessToken();
         setViewMode('customer');
+        setActiveTab('home');
+        setSubview({ type: 'tabs' });
+        setPendingUploadOrderId(null);
       }
       setAuthLoading(false);
     });
 
     return () => unsub();
-  }, []);
+  }, [pushToast]);
 
   const isAdmin = checkIsAdmin(user);
 

@@ -14,6 +14,35 @@ import { ensureUserProfile } from '../../services/firestoreService';
 
 type AuthMode = 'signin' | 'signup';
 
+function friendlyAuthError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please check and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 6 characters.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your internet connection and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in was cancelled. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Pop-up was blocked by your browser. Please allow pop-ups and try again.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled. Please contact support.';
+    default:
+      return err instanceof Error && err.message ? err.message : fallback;
+  }
+}
+
 export function AuthPage({
   siteName,
   onToast,
@@ -71,8 +100,7 @@ export function AuthPage({
         onToast('success', 'Welcome back!');
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Authentication failed.';
-      setErrorMsg(message);
+      setErrorMsg(friendlyAuthError(err, 'Authentication failed. Please try again.'));
     } finally {
       setBusy(false);
     }
@@ -90,7 +118,7 @@ export function AuthPage({
       await sendPasswordResetEmail(auth, email.trim());
       onToast('success', `Password reset email sent to ${email.trim()}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to send password reset email.');
+      setErrorMsg(friendlyAuthError(err, 'Failed to send password reset email.'));
     } finally {
       setBusy(false);
     }
@@ -111,10 +139,15 @@ export function AuthPage({
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment'
       ) {
-        await signInWithRedirect(auth, provider);
-        return;
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirectErr) {
+          setErrorMsg(friendlyAuthError(redirectErr, 'Google Sign-In redirect failed.'));
+          return;
+        }
       }
-      setErrorMsg(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      setErrorMsg(friendlyAuthError(err, 'Google Sign-In failed.'));
     } finally {
       setBusy(false);
     }
@@ -226,8 +259,9 @@ export function AuthPage({
                 {mode === 'signin' && (
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={handleForgotPassword}
-                    className="text-xs text-[#F59E0B] hover:underline"
+                    className="text-xs text-[#F59E0B] hover:underline disabled:opacity-50"
                   >
                     Forgot Password?
                   </button>

@@ -3,7 +3,6 @@ import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   FolderOpen,
-  Image as ImageIcon,
   LayoutDashboard,
   Layers,
   Receipt,
@@ -119,6 +118,14 @@ export function AdminConsole({
     allIdSellRequests.filter((s) => s.status === 'pending').length +
     allInquiries.filter((i) => i.status === 'pending').length;
 
+  const getTabBadge = (tabId: AdminTab): number => {
+    if (tabId === 'proofs') return pendingProofsCount;
+    if (tabId === 'deposits') return pendingDepositsCount;
+    if (tabId === 'orders') return pendingOrdersCount;
+    if (tabId === 'id_market') return pendingIdMarketCount;
+    return 0;
+  };
+
   return (
     <div className="min-h-screen bg-[#090B10] text-[#F8FAFC] flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
@@ -126,7 +133,6 @@ export function AdminConsole({
         <div className="space-y-6">
           <div className="px-2 pt-1">
             <div className="flex items-center gap-2 text-[#F59E0B]">
-              <ImageIcon className="w-5 h-5 hidden" />
               <ShieldCheck className="w-5 h-5" />
               <span className="font-bold text-sm tracking-tight text-[#F8FAFC]">
                 Admin Console
@@ -141,16 +147,7 @@ export function AdminConsole({
             {ADMIN_TABS.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
-              const badge =
-                tab.id === 'proofs'
-                  ? pendingProofsCount
-                  : tab.id === 'deposits'
-                    ? pendingDepositsCount
-                    : tab.id === 'orders'
-                      ? pendingOrdersCount
-                      : tab.id === 'id_market'
-                        ? pendingIdMarketCount
-                        : 0;
+              const badge = getTabBadge(tab.id);
 
               return (
                 <button
@@ -221,18 +218,30 @@ export function AdminConsole({
         <div className="lg:hidden bg-[#131620] border-b border-[#282E42] px-4 py-2 flex items-center gap-1.5 overflow-x-auto">
           {ADMIN_TABS.map((tab) => {
             const active = activeTab === tab.id;
+            const badge = getTabBadge(tab.id);
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#F59E0B] text-[#090B10]'
                     : 'bg-[#090B10] text-[#94A3B8] border border-[#282E42]'
                 }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {badge > 0 && (
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.25 rounded-md tabular-nums ${
+                      active
+                        ? 'bg-[#090B10]/20 text-[#090B10]'
+                        : 'bg-[#E11D48] text-white'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}

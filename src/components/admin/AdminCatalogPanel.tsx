@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Edit3,
   KeyRound,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   useProductStockCodes,
@@ -34,9 +35,75 @@ import type {
   TutorialDoc,
   UnpinCodeDoc,
 } from '../../types';
-import { formatNpr } from '../../utils/format';
+import {
+  formatNpr,
+  normalizeExternalUrl,
+  normalizeOptionalMediaUrl,
+} from '../../utils/format';
 import { SafeImage } from '../common/BrandAndHelpers';
-import { DriveUploadButton } from './AdminMediaHelper';
+import { DriveUploadButton, MediaUrlField } from './AdminMediaHelper';
+
+function ConfirmDeleteButton({
+  onConfirm,
+  ariaLabel,
+  className = 'p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]',
+  iconClassName = 'w-3.5 h-3.5',
+}: {
+  onConfirm: () => Promise<void> | void;
+  ariaLabel: string;
+  className?: string;
+  iconClassName?: string;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  const handleClick = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (busy) return;
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onConfirm();
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  };
+
+  if (armed) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={handleClick}
+        aria-label={`Confirm ${ariaLabel}`}
+        className="px-2 py-1 rounded-lg bg-[#E11D48] text-white text-[10px] font-bold hover:bg-rose-600 disabled:opacity-50 whitespace-nowrap shrink-0"
+      >
+        {busy ? '...' : 'Confirm?'}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      aria-label={ariaLabel}
+      className={className}
+    >
+      <Trash2 className={iconClassName} />
+    </button>
+  );
+}
 
 export function AdminCatalogPanel({
   categories,
@@ -59,6 +126,9 @@ export function AdminCatalogPanel({
     'services' | 'categories' | 'banners' | 'tutorials' | 'unpin'
   >('services');
 
+  const serviceFormRef = useRef<HTMLFormElement | null>(null);
+  const productFormRef = useRef<HTMLFormElement | null>(null);
+
   // Category Form
   const [catName, setCatName] = useState('');
   const [catSlot, setCatSlot] = useState('1');
@@ -70,10 +140,13 @@ export function AdminCatalogPanel({
   const [svcCategoryId, setSvcCategoryId] = useState('');
   const [svcType, setSvcType] = useState<ServiceType>('uid');
   const [svcRules, setSvcRules] = useState('');
+  const [savingService, setSavingService] = useState(false);
 
   // Selected service for Package & Stock Code management
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
-  const effectiveServiceId = selectedServiceId || services[0]?.id || '';
+  const effectiveServiceId = services.some((s) => s.id === selectedServiceId)
+    ? selectedServiceId
+    : services[0]?.id || '';
   const { products } = useServiceProducts(effectiveServiceId);
 
   // Product Form
@@ -81,10 +154,13 @@ export function AdminCatalogPanel({
   const [prodName, setProdName] = useState('');
   const [prodPrice, setProdPrice] = useState('');
   const [prodTrackStock, setProdTrackStock] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
 
   // Stock Code Manager
   const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const effectiveProductId = selectedProductId || products[0]?.id || '';
+  const effectiveProductId = products.some((p) => p.id === selectedProductId)
+    ? selectedProductId
+    : products[0]?.id || '';
   const stockCodes = useProductStockCodes(effectiveServiceId, effectiveProductId);
   const [bulkStockLines, setBulkStockLines] = useState('');
 
@@ -100,53 +176,105 @@ export function AdminCatalogPanel({
   // Unpin Codes
   const [unpinInput, setUnpinInput] = useState('');
 
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const resetServiceForm = () => {
+    setEditingServiceId(null);
+    setSvcName('');
+    setSvcImage('');
+    setSvcCategoryId('');
+    setSvcType('uid');
+    setSvcRules('');
+  };
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setProdName('');
+    setProdPrice('');
+    setProdTrackStock(false);
+  };
+
+  useEffect(() => {
+    setEditingProductId(null);
+    setProdName('');
+    setProdPrice('');
+    setProdTrackStock(false);
+    setSelectedProductId('');
+  }, [effectiveServiceId]);
+
   const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!svcName.trim()) return;
+    if (savingService) return;
+    if (!svcName.trim()) {
+      onToast('error', 'Please enter a service name.');
+      return;
+    }
+    let normalizedImage = '';
     try {
+      normalizedImage = normalizeOptionalMediaUrl(svcImage, 'Service icon / image URL');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Invalid image URL.');
+      return;
+    }
+
+    setSavingService(true);
+    try {
+      const wasEditing = Boolean(editingServiceId);
       await adminSaveService({
         id: editingServiceId || undefined,
-        name: svcName,
-        image: svcImage,
+        name: svcName.trim(),
+        image: normalizedImage,
         categoryId: svcCategoryId || categories[0]?.id || '',
         type: svcType,
         rules: svcRules,
       });
-      setEditingServiceId(null);
-      setSvcName('');
-      setSvcImage('');
-      setSvcRules('');
-      onToast('success', 'Service saved.');
+      resetServiceForm();
+      onToast('success', wasEditing ? 'Service updated.' : 'Service created.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save service.');
+    } finally {
+      setSavingService(false);
     }
   };
 
   const startEditService = (svc: ServiceDoc) => {
     setEditingServiceId(svc.id);
     setSvcName(svc.name);
-    setSvcImage(svc.image);
-    setSvcCategoryId(svc.categoryId);
+    setSvcImage(svc.image || '');
+    setSvcCategoryId(svc.categoryId || '');
     setSvcType(svc.type);
-    setSvcRules(svc.rules);
+    setSvcRules(svc.rules || '');
+    serviceFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveServiceId || !prodName.trim()) return;
+    if (savingProduct || !effectiveServiceId) return;
+    if (!prodName.trim()) {
+      onToast('error', 'Please enter a package name.');
+      return;
+    }
+    const parsedPrice = Number(prodPrice);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
+      onToast('error', 'Please enter a valid price (minimum NPR 1).');
+      return;
+    }
+
+    setSavingProduct(true);
     try {
+      const wasEditing = Boolean(editingProductId);
       await adminSaveProduct(effectiveServiceId, {
         id: editingProductId || undefined,
-        name: prodName,
-        price: Number(prodPrice),
+        name: prodName.trim(),
+        price: Math.round(parsedPrice),
         trackStock: prodTrackStock,
       });
-      setEditingProductId(null);
-      setProdName('');
-      setProdPrice('');
-      onToast('success', 'Package saved.');
+      resetProductForm();
+      onToast('success', wasEditing ? 'Package updated.' : 'Package added.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save package.');
+    } finally {
+      setSavingProduct(false);
     }
   };
 
@@ -155,6 +283,7 @@ export function AdminCatalogPanel({
     setProdName(p.name);
     setProdPrice(String(p.price));
     setProdTrackStock(Boolean(p.trackStock));
+    productFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return (
@@ -191,13 +320,25 @@ export function AdminCatalogPanel({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!catName.trim()) return;
+              if (busyAction === 'category') return;
+              if (!catName.trim()) {
+                onToast('error', 'Please enter a category name.');
+                return;
+              }
+              const parsedSlot = Number(catSlot);
+              if (!Number.isFinite(parsedSlot)) {
+                onToast('error', 'Please enter a valid sort slot number.');
+                return;
+              }
+              setBusyAction('category');
               try {
-                await adminAddCategory(catName, Number(catSlot));
+                await adminAddCategory(catName.trim(), Math.round(parsedSlot));
                 setCatName('');
                 onToast('success', 'Category added.');
               } catch (err) {
                 onToast('error', err instanceof Error ? err.message : 'Failed to add category.');
+              } finally {
+                setBusyAction(null);
               }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-4"
@@ -226,9 +367,10 @@ export function AdminCatalogPanel({
             </div>
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400"
+              disabled={busyAction === 'category'}
+              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
             >
-              Add Category
+              {busyAction === 'category' ? 'Adding...' : 'Add Category'}
             </button>
           </form>
 
@@ -236,14 +378,16 @@ export function AdminCatalogPanel({
             <h3 className="text-sm font-bold text-[#F8FAFC]">Existing Categories</h3>
             <div className="divide-y divide-[#282E42]">
               {categories.map((c) => (
-                <div key={c.id} className="py-2.5 flex items-center justify-between">
+                <div key={c.id} className="py-2.5 flex items-center justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-[#F8FAFC]">{c.name}</p>
                     <p className="text-xs font-mono text-[#94A3B8]">Slot #{c.slot}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
+                  <ConfirmDeleteButton
+                    ariaLabel="delete category"
+                    className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
+                    iconClassName="w-4 h-4"
+                    onConfirm={async () => {
                       try {
                         await adminDeleteCategory(c.id);
                         onToast('info', 'Category deleted.');
@@ -254,11 +398,7 @@ export function AdminCatalogPanel({
                         );
                       }
                     }}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
-                    aria-label="Delete category"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  />
                 </div>
               ))}
               {categories.length === 0 && (
@@ -275,8 +415,9 @@ export function AdminCatalogPanel({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Service Form */}
             <form
+              ref={serviceFormRef}
               onSubmit={handleSaveService}
-              className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
+              className="lg:col-span-5 scroll-mt-20 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-[#F8FAFC]">
@@ -285,12 +426,7 @@ export function AdminCatalogPanel({
                 {editingServiceId && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingServiceId(null);
-                      setSvcName('');
-                      setSvcImage('');
-                      setSvcRules('');
-                    }}
+                    onClick={resetServiceForm}
                     className="text-xs text-[#F59E0B] hover:underline"
                   >
                     Cancel Edit
@@ -311,22 +447,17 @@ export function AdminCatalogPanel({
               </div>
 
               <div>
-                <label className="block text-xs text-[#94A3B8] mb-1">Icon / Image URL</label>
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={svcImage}
-                    onChange={(e) => setSvcImage(e.target.value)}
-                    placeholder="https://..."
-                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] text-xs font-mono text-[#F8FAFC]"
-                  />
-                  <DriveUploadButton
-                    section="services"
-                    uploadedBy={adminEmail}
-                    onUploaded={setSvcImage}
-                    onToast={onToast}
-                  />
-                </div>
+                <label className="block text-xs text-[#94A3B8] mb-1">
+                  Icon / Image (URL, Device Photo, or Drive)
+                </label>
+                <MediaUrlField
+                  value={svcImage}
+                  onChange={setSvcImage}
+                  section="services"
+                  uploadedBy={adminEmail}
+                  onToast={onToast}
+                  driveLabel="Upload to Drive"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -337,6 +468,9 @@ export function AdminCatalogPanel({
                     onChange={(e) => setSvcCategoryId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] text-xs text-[#F8FAFC]"
                   >
+                    {categories.length === 0 && (
+                      <option value="">Uncategorized</option>
+                    )}
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -373,9 +507,16 @@ export function AdminCatalogPanel({
 
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400"
+                disabled={savingService}
+                className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
               >
-                {editingServiceId ? 'Update Service' : 'Create Service'}
+                {savingService
+                  ? editingServiceId
+                    ? 'Updating Service...'
+                    : 'Creating Service...'
+                  : editingServiceId
+                    ? 'Update Service'
+                    : 'Create Service'}
               </button>
             </form>
 
@@ -426,12 +567,16 @@ export function AdminCatalogPanel({
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
+                        <ConfirmDeleteButton
+                          ariaLabel="delete service"
+                          onConfirm={async () => {
                             try {
                               await adminDeleteService(svc.id);
+                              if (editingServiceId === svc.id) resetServiceForm();
+                              if (selectedServiceId === svc.id) {
+                                setSelectedServiceId('');
+                                resetProductForm();
+                              }
                               onToast('info', 'Service deleted.');
                             } catch (err) {
                               onToast(
@@ -440,11 +585,7 @@ export function AdminCatalogPanel({
                               );
                             }
                           }}
-                          className="p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]"
-                          aria-label="Delete service"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        />
                       </div>
                     </div>
                   );
@@ -458,14 +599,30 @@ export function AdminCatalogPanel({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Packages */}
               <div className="lg:col-span-6 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-4">
-                <h3 className="text-sm font-bold text-[#F8FAFC]">
-                  Packages for{' '}
-                  <span className="text-[#F59E0B]">
-                    {services.find((s) => s.id === effectiveServiceId)?.name}
-                  </span>
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#F8FAFC]">
+                    Packages for{' '}
+                    <span className="text-[#F59E0B]">
+                      {services.find((s) => s.id === effectiveServiceId)?.name}
+                    </span>
+                  </h3>
+                  {editingProductId && (
+                    <button
+                      type="button"
+                      onClick={resetProductForm}
+                      className="inline-flex items-center gap-1 text-xs text-[#F59E0B] hover:underline"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cancel Edit</span>
+                    </button>
+                  )}
+                </div>
 
-                <form onSubmit={handleSaveProduct} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <form
+                  ref={productFormRef}
+                  onSubmit={handleSaveProduct}
+                  className="scroll-mt-20 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                >
                   <input
                     type="text"
                     required
@@ -493,10 +650,11 @@ export function AdminCatalogPanel({
                   </label>
                   <button
                     type="submit"
-                    className="sm:col-span-2 py-2 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold inline-flex items-center justify-center gap-1"
+                    disabled={savingProduct}
+                    className="sm:col-span-2 py-2 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50 inline-flex items-center justify-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>{editingProductId ? 'Save' : 'Add'}</span>
+                    <span>{savingProduct ? '...' : editingProductId ? 'Save' : 'Add'}</span>
                   </button>
                 </form>
 
@@ -522,16 +680,18 @@ export function AdminCatalogPanel({
                             e.stopPropagation();
                             startEditProduct(p);
                           }}
+                          aria-label="Edit package"
                           className="p-1.5 text-[#94A3B8] hover:text-[#F59E0B]"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
+                        <ConfirmDeleteButton
+                          ariaLabel="delete package"
+                          onConfirm={async () => {
                             try {
                               await adminDeleteProduct(effectiveServiceId, p.id);
+                              if (editingProductId === p.id) resetProductForm();
+                              if (selectedProductId === p.id) setSelectedProductId('');
                               onToast('info', 'Package deleted.');
                             } catch (err) {
                               onToast(
@@ -540,10 +700,7 @@ export function AdminCatalogPanel({
                               );
                             }
                           }}
-                          className="p-1.5 text-rose-400"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        />
                       </div>
                     </div>
                   ))}
@@ -576,25 +733,37 @@ export function AdminCatalogPanel({
                       />
                       <button
                         type="button"
+                        disabled={busyAction === 'stock'}
                         onClick={async () => {
+                          if (!bulkStockLines.trim()) {
+                            onToast('info', 'Paste at least one stock code first.');
+                            return;
+                          }
+                          setBusyAction('stock');
                           try {
                             const count = await adminBulkAddStockCodes(
                               effectiveServiceId,
                               effectiveProductId,
                               bulkStockLines
                             );
-                            setBulkStockLines('');
-                            onToast('success', `Imported ${count} stock codes.`);
+                            if (count === 0) {
+                              onToast('info', 'No valid stock codes found to import.');
+                            } else {
+                              setBulkStockLines('');
+                              onToast('success', `Imported ${count} stock codes.`);
+                            }
                           } catch (err) {
                             onToast(
                               'error',
                               err instanceof Error ? err.message : 'Failed to import stock codes.'
                             );
+                          } finally {
+                            setBusyAction(null);
                           }
                         }}
-                        className="px-4 py-2 rounded-xl bg-[#10B981] text-[#090B10] text-xs font-bold hover:bg-emerald-400"
+                        className="px-4 py-2 rounded-xl bg-[#10B981] text-[#090B10] text-xs font-bold hover:bg-emerald-400 disabled:opacity-50"
                       >
-                        Bulk Import Stock Codes
+                        {busyAction === 'stock' ? 'Importing...' : 'Bulk Import Stock Codes'}
                       </button>
                     </div>
 
@@ -604,9 +773,10 @@ export function AdminCatalogPanel({
                           <span className="font-mono text-xs text-[#F8FAFC] break-all">
                             {sc.code}
                           </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
+                          <ConfirmDeleteButton
+                            ariaLabel="delete stock code"
+                            className="p-1 text-rose-400 shrink-0"
+                            onConfirm={async () => {
                               try {
                                 await adminDeleteStockCode(
                                   effectiveServiceId,
@@ -623,10 +793,7 @@ export function AdminCatalogPanel({
                                 );
                               }
                             }}
-                            className="p-1 text-rose-400 shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          />
                         </div>
                       ))}
                       {stockCodes.length === 0 && (
@@ -649,14 +816,28 @@ export function AdminCatalogPanel({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!bannerImage.trim()) return;
+              if (busyAction === 'banner') return;
+              let normalizedBanner = '';
               try {
-                await adminAddBanner(bannerTitle, bannerImage);
+                normalizedBanner = normalizeOptionalMediaUrl(bannerImage, 'Banner image URL');
+              } catch (err) {
+                onToast('error', err instanceof Error ? err.message : 'Invalid banner image URL.');
+                return;
+              }
+              if (!normalizedBanner) {
+                onToast('error', 'Please attach a banner photo or paste an image URL.');
+                return;
+              }
+              setBusyAction('banner');
+              try {
+                await adminAddBanner(bannerTitle.trim(), normalizedBanner);
                 setBannerTitle('');
                 setBannerImage('');
                 onToast('success', 'Banner added.');
               } catch (err) {
                 onToast('error', err instanceof Error ? err.message : 'Failed to add banner.');
+              } finally {
+                setBusyAction(null);
               }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
@@ -673,29 +854,24 @@ export function AdminCatalogPanel({
               />
             </div>
             <div>
-              <label className="block text-xs text-[#94A3B8] mb-1">Banner Image URL</label>
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  required
-                  value={bannerImage}
-                  onChange={(e) => setBannerImage(e.target.value)}
-                  placeholder="https://..."
-                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
-                />
-                <DriveUploadButton
-                  section="banners"
-                  uploadedBy={adminEmail}
-                  onUploaded={setBannerImage}
-                  onToast={onToast}
-                />
-              </div>
+              <label className="block text-xs text-[#94A3B8] mb-1">
+                Banner Image (URL, Device Photo, or Drive)
+              </label>
+              <MediaUrlField
+                value={bannerImage}
+                onChange={setBannerImage}
+                section="banners"
+                uploadedBy={adminEmail}
+                onToast={onToast}
+                driveLabel="Upload to Drive"
+              />
             </div>
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold"
+              disabled={busyAction === 'banner'}
+              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
             >
-              Publish Banner
+              {busyAction === 'banner' ? 'Publishing...' : 'Publish Banner'}
             </button>
           </form>
 
@@ -715,9 +891,11 @@ export function AdminCatalogPanel({
                   <span className="text-xs font-semibold text-[#F8FAFC] truncate">
                     {b.title || 'Untitled Banner'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
+                  <ConfirmDeleteButton
+                    ariaLabel="delete banner"
+                    className="p-1.5 text-rose-400 shrink-0"
+                    iconClassName="w-4 h-4"
+                    onConfirm={async () => {
                       try {
                         await adminDeleteBanner(b.id);
                         onToast('info', 'Banner deleted.');
@@ -728,10 +906,7 @@ export function AdminCatalogPanel({
                         );
                       }
                     }}
-                    className="p-1.5 text-rose-400"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  />
                 </div>
               </div>
             ))}
@@ -745,9 +920,35 @@ export function AdminCatalogPanel({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!tutTitle.trim() || !tutLink.trim()) return;
+              if (busyAction === 'tutorial') return;
+              if (!tutTitle.trim()) {
+                onToast('error', 'Please enter a tutorial title.');
+                return;
+              }
+              const trimmedLink = tutLink.trim();
+              if (!trimmedLink) {
+                onToast('error', 'Please paste a video link or upload a video.');
+                return;
+              }
+              const isYoutubeId = /^[a-zA-Z0-9_-]{11}$/.test(trimmedLink);
+              const normalizedLink = isYoutubeId
+                ? trimmedLink
+                : normalizeExternalUrl(trimmedLink);
+              if (!normalizedLink) {
+                onToast('error', 'Please enter a valid video URL or 11-character YouTube ID.');
+                return;
+              }
+              let normalizedThumb = '';
               try {
-                await adminAddTutorial(tutTitle, tutLink, tutThumb);
+                normalizedThumb = normalizeOptionalMediaUrl(tutThumb, 'Thumbnail URL');
+              } catch (err) {
+                onToast('error', err instanceof Error ? err.message : 'Invalid thumbnail URL.');
+                return;
+              }
+
+              setBusyAction('tutorial');
+              try {
+                await adminAddTutorial(tutTitle.trim(), normalizedLink, normalizedThumb);
                 setTutTitle('');
                 setTutLink('');
                 setTutThumb('');
@@ -757,6 +958,8 @@ export function AdminCatalogPanel({
                   'error',
                   err instanceof Error ? err.message : 'Failed to publish tutorial.'
                 );
+              } finally {
+                setBusyAction(null);
               }
             }}
             className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5"
@@ -775,11 +978,12 @@ export function AdminCatalogPanel({
             </div>
             <div>
               <label className="block text-xs text-[#94A3B8] mb-1">
-                Video URL (Drive MP4 / Direct MP4 / YouTube)
+                Video URL (Drive MP4 / Direct MP4 / YouTube URL or ID)
               </label>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   required
                   value={tutLink}
                   onChange={(e) => setTutLink(e.target.value)}
@@ -797,30 +1001,24 @@ export function AdminCatalogPanel({
               </div>
             </div>
             <div>
-              <label className="block text-xs text-[#94A3B8] mb-1">Thumbnail URL</label>
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  value={tutThumb}
-                  onChange={(e) => setTutThumb(e.target.value)}
-                  placeholder="https://..."
-                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
-                />
-                <DriveUploadButton
-                  section="tutorials"
-                  accept="image/*"
-                  label="Thumb"
-                  uploadedBy={adminEmail}
-                  onUploaded={setTutThumb}
-                  onToast={onToast}
-                />
-              </div>
+              <label className="block text-xs text-[#94A3B8] mb-1">
+                Thumbnail (URL, Device Photo, or Drive)
+              </label>
+              <MediaUrlField
+                value={tutThumb}
+                onChange={setTutThumb}
+                section="tutorials"
+                uploadedBy={adminEmail}
+                onToast={onToast}
+                driveLabel="Thumb"
+              />
             </div>
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold"
+              disabled={busyAction === 'tutorial'}
+              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
             >
-              Publish Tutorial
+              {busyAction === 'tutorial' ? 'Publishing...' : 'Publish Tutorial'}
             </button>
           </form>
 
@@ -842,9 +1040,11 @@ export function AdminCatalogPanel({
                     <p className="text-[11px] font-mono text-[#94A3B8] truncate">{t.link}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
+                <ConfirmDeleteButton
+                  ariaLabel="delete tutorial"
+                  className="p-2 text-rose-400 shrink-0"
+                  iconClassName="w-4 h-4"
+                  onConfirm={async () => {
                     try {
                       await adminDeleteTutorial(t.id);
                       onToast('info', 'Tutorial deleted.');
@@ -855,10 +1055,7 @@ export function AdminCatalogPanel({
                       );
                     }
                   }}
-                  className="p-2 text-rose-400 shrink-0"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                />
               </div>
             ))}
           </div>
@@ -882,21 +1079,33 @@ export function AdminCatalogPanel({
             />
             <button
               type="button"
+              disabled={busyAction === 'unpin'}
               onClick={async () => {
+                if (!unpinInput.trim()) {
+                  onToast('info', 'Paste at least one UniPin code first.');
+                  return;
+                }
+                setBusyAction('unpin');
                 try {
                   const count = await adminAddUnpinCodes(unpinInput);
-                  setUnpinInput('');
-                  onToast('success', `Added ${count} UniPin codes.`);
+                  if (count === 0) {
+                    onToast('info', 'No valid UniPin codes found to add.');
+                  } else {
+                    setUnpinInput('');
+                    onToast('success', `Added ${count} UniPin codes.`);
+                  }
                 } catch (err) {
                   onToast(
                     'error',
                     err instanceof Error ? err.message : 'Failed to add UniPin codes.'
                   );
+                } finally {
+                  setBusyAction(null);
                 }
               }}
-              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold"
+              className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
             >
-              Add Codes
+              {busyAction === 'unpin' ? 'Adding...' : 'Add Codes'}
             </button>
           </div>
 
@@ -908,9 +1117,10 @@ export function AdminCatalogPanel({
               {unpinCodes.map((u) => (
                 <div key={u.id} className="py-2 flex items-center justify-between gap-2">
                   <span className="font-mono text-xs text-[#F8FAFC] break-all">{u.code}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
+                  <ConfirmDeleteButton
+                    ariaLabel="delete UniPin code"
+                    className="p-1.5 text-rose-400 shrink-0"
+                    onConfirm={async () => {
                       try {
                         await adminDeleteUnpinCode(u.id);
                         onToast('info', 'Unpin code removed.');
@@ -921,10 +1131,7 @@ export function AdminCatalogPanel({
                         );
                       }
                     }}
-                    className="p-1.5 text-rose-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  />
                 </div>
               ))}
               {unpinCodes.length === 0 && (

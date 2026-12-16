@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -20,11 +20,10 @@ import {
 } from '../../services/firestoreService';
 import type {
   AdminPaymentNumbers,
-  ProductDoc,
   ServiceDoc,
   UserProfile,
 } from '../../types';
-import { formatNpr } from '../../utils/format';
+import { formatNpr, maskFallbackEmail } from '../../utils/format';
 import { compressPaymentScreenshot, type CompressedScreenshot } from '../../utils/imageCompress';
 import { OfficialEsewaQrCard, SafeImage } from '../common/BrandAndHelpers';
 
@@ -50,7 +49,7 @@ export function TopUpDetailView({
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const { products, loading } = useServiceProducts(service.id);
-  const [selectedProduct, setSelectedProduct] = useState<ProductDoc | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [playerId, setPlayerId] = useState('');
   const [checkedPlayerName, setCheckedPlayerName] = useState<string | null>(null);
   const [checkingUid, setCheckingUid] = useState(false);
@@ -62,8 +61,17 @@ export function TopUpDetailView({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    setSelectedProductId(null);
+    setCheckedPlayerName(null);
+    setShowConfirmModal(false);
+  }, [service.id]);
+
   const balance = userProfile?.balance ?? 0;
-  const effectiveProduct = selectedProduct || products[0] || null;
+  const effectiveProduct =
+    (selectedProductId ? products.find((p) => p.id === selectedProductId) : null) ||
+    products[0] ||
+    null;
   const rulesList = service.rules
     ? service.rules
         .split(/\r?\n/)
@@ -174,7 +182,7 @@ export function TopUpDetailView({
       await placeEsewaQrOrderWithProof({
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail: userProfile?.email || user.email || `phone_${user.uid.slice(0, 8)}@bibektopup.local`,
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         userPhone: userProfile?.phone || user.phoneNumber || undefined,
         service,
         product: effectiveProduct,
@@ -299,7 +307,7 @@ export function TopUpDetailView({
                     <button
                       key={prod.id}
                       type="button"
-                      onClick={() => setSelectedProduct(prod)}
+                      onClick={() => setSelectedProductId(prod.id)}
                       className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2 ${
                         selected
                           ? 'bg-[#0284C7]/5 border-[#0284C7] ring-1 ring-[#0284C7]'

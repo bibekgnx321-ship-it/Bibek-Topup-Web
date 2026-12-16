@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -47,15 +47,81 @@ import type {
   UserProfile,
   VideoSettings,
 } from '../../types';
-import { formatNpr, formatTimestamp } from '../../utils/format';
+import {
+  formatNpr,
+  formatTimestamp,
+  normalizeExternalUrl,
+  normalizeOptionalMediaUrl,
+} from '../../utils/format';
 import { SafeImage, VideoPlayerModal } from '../common/BrandAndHelpers';
 import { ThreadChatPanel } from '../common/ThreadChatPanel';
 import { AdminIdSellReviewModal } from './AdminIdSellReviewModal';
 import {
   DriveUploadButton,
+  MediaUrlField,
   ScreenshotThumb,
   ScreenshotZoomModal,
 } from './AdminMediaHelper';
+
+function ConfirmDeleteButton({
+  onConfirm,
+  ariaLabel,
+  className = 'p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]',
+}: {
+  onConfirm: () => Promise<void> | void;
+  ariaLabel: string;
+  className?: string;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  const handleClick = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (busy) return;
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onConfirm();
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  };
+
+  if (armed) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={handleClick}
+        aria-label={`Confirm ${ariaLabel}`}
+        className="px-2 py-1 rounded-lg bg-[#E11D48] text-white text-[10px] font-bold hover:bg-rose-600 disabled:opacity-50 whitespace-nowrap shrink-0"
+      >
+        {busy ? '...' : 'Confirm?'}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      aria-label={ariaLabel}
+      className={className}
+    >
+      <Trash2 className="w-4 h-4" />
+    </button>
+  );
+}
 
 /* 1. OVERVIEW */
 export function AdminOverviewPanel({
@@ -216,12 +282,49 @@ export function AdminSettingsPanel({
 
   const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+
+    let normalizedGen: GeneralSettings;
+    try {
+      const checkOptionalUrl = (raw: string, label: string): string => {
+        const trimmed = (raw || '').trim();
+        if (!trimmed) return '';
+        const normalized = normalizeExternalUrl(trimmed);
+        if (!normalized) {
+          throw new Error(`Please enter a valid ${label} starting with https://.`);
+        }
+        return normalized;
+      };
+
+      normalizedGen = {
+        ...gen,
+        siteName: gen.siteName.trim() || 'Bibek Topup Center Nepal',
+        logoUrl: normalizeOptionalMediaUrl(gen.logoUrl, 'Logo URL'),
+        promoImageUrl: normalizeOptionalMediaUrl(gen.promoImageUrl, 'Promo Image URL'),
+        appLink: checkOptionalUrl(gen.appLink, 'Android App Download Link'),
+        promoImageLink: checkOptionalUrl(gen.promoImageLink, 'Promo Click Link'),
+        telegram: checkOptionalUrl(gen.telegram, 'Telegram URL'),
+        facebook: checkOptionalUrl(gen.facebook, 'Facebook URL'),
+        youtube: checkOptionalUrl(gen.youtube, 'YouTube URL'),
+      };
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Invalid URL in settings.');
+      return;
+    }
+
     setSaving(true);
     try {
       await Promise.all([
-        adminSaveGeneralSettings(gen),
-        adminSaveVideoSettings(vid),
-        adminSavePaymentNumbers(pay),
+        adminSaveGeneralSettings(normalizedGen),
+        adminSaveVideoSettings({
+          ...vid,
+          howToAddMoney: vid.howToAddMoney.trim(),
+        }),
+        adminSavePaymentNumbers({
+          esewa: pay.esewa.trim(),
+          khalti: pay.khalti.trim(),
+          imepay: pay.imepay.trim(),
+        }),
       ]);
       onToast('success', 'All storefront, payment & video settings saved!');
     } catch (err) {
@@ -246,21 +349,17 @@ export function AdminSettingsPanel({
             />
           </div>
           <div>
-            <label className="block text-xs text-[#94A3B8] mb-1">Logo URL</label>
-            <div className="flex gap-2">
-              <input
-                type="url"
-                value={gen.logoUrl}
-                onChange={(e) => setGen({ ...gen, logoUrl: e.target.value })}
-                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
-              />
-              <DriveUploadButton
-                section="general"
-                uploadedBy={adminEmail}
-                onUploaded={(url) => setGen({ ...gen, logoUrl: url })}
-                onToast={onToast}
-              />
-            </div>
+            <label className="block text-xs text-[#94A3B8] mb-1">
+              Logo (URL, Device Photo, or Drive)
+            </label>
+            <MediaUrlField
+              value={gen.logoUrl}
+              onChange={(url) => setGen((prev) => ({ ...prev, logoUrl: url }))}
+              section="general"
+              uploadedBy={adminEmail}
+              onToast={onToast}
+              driveLabel="Upload to Drive"
+            />
           </div>
           <div>
             <label className="block text-xs text-[#94A3B8] mb-1">Live Notice Banner</label>
@@ -312,9 +411,11 @@ export function AdminSettingsPanel({
           <div>
             <label className="block text-xs text-[#94A3B8] mb-1">Android App Download Link</label>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               value={gen.appLink}
               onChange={(e) => setGen({ ...gen, appLink: e.target.value })}
+              placeholder="https://..."
               className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
             />
           </div>
@@ -332,28 +433,26 @@ export function AdminSettingsPanel({
           <div className="rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3.5">
             <h3 className="text-sm font-bold text-[#F8FAFC]">Promo Banner Card</h3>
             <div>
-              <label className="block text-xs text-[#94A3B8] mb-1">Promo Image URL</label>
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  value={gen.promoImageUrl}
-                  onChange={(e) => setGen({ ...gen, promoImageUrl: e.target.value })}
-                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
-                />
-                <DriveUploadButton
-                  section="banners"
-                  uploadedBy={adminEmail}
-                  onUploaded={(url) => setGen({ ...gen, promoImageUrl: url })}
-                  onToast={onToast}
-                />
-              </div>
+              <label className="block text-xs text-[#94A3B8] mb-1">
+                Promo Image (URL, Device Photo, or Drive)
+              </label>
+              <MediaUrlField
+                value={gen.promoImageUrl}
+                onChange={(url) => setGen((prev) => ({ ...prev, promoImageUrl: url }))}
+                section="banners"
+                uploadedBy={adminEmail}
+                onToast={onToast}
+                driveLabel="Upload to Drive"
+              />
             </div>
             <div>
               <label className="block text-xs text-[#94A3B8] mb-1">Promo Click Link</label>
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={gen.promoImageLink}
                 onChange={(e) => setGen({ ...gen, promoImageLink: e.target.value })}
+                placeholder="https://..."
                 className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
               />
             </div>
@@ -394,7 +493,7 @@ export function AdminSettingsPanel({
               <label className="block text-xs text-[#94A3B8] mb-1">
                 How to Add Money Video (YouTube ID/URL or MP4/Drive Video URL)
               </label>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={vid.howToAddMoney}
@@ -406,7 +505,7 @@ export function AdminSettingsPanel({
                   accept="video/*"
                   label="Upload Video"
                   uploadedBy={adminEmail}
-                  onUploaded={(url) => setVid({ ...vid, howToAddMoney: url })}
+                  onUploaded={(url) => setVid((prev) => ({ ...prev, howToAddMoney: url }))}
                   onToast={onToast}
                 />
               </div>
@@ -448,6 +547,7 @@ export function AdminIdMarketPanel({
   adminEmail: string;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [gameName, setGameName] = useState('Free Fire');
@@ -457,11 +557,20 @@ export function AdminIdMarketPanel({
   const [description, setDescription] = useState('');
   const [specifications, setSpecifications] = useState('');
   const [imageUrlsText, setImageUrlsText] = useState('');
+  const [embeddedPhotos, setEmbeddedPhotos] = useState<string[]>([]);
   const [videoUrlsText, setVideoUrlsText] = useState('');
   const [status, setStatus] = useState<'available' | 'sold'>('available');
+  const [saving, setSaving] = useState(false);
   const [sellFilter, setSellFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
-  const [reviewSubmission, setReviewSubmission] = useState<IdSellSubmission | null>(null);
-  const [inquiryChatTarget, setInquiryChatTarget] = useState<IdInquiryDoc | null>(null);
+  const [reviewSubmissionId, setReviewSubmissionId] = useState<string | null>(null);
+  const [inquiryChatId, setInquiryChatId] = useState<string | null>(null);
+
+  const activeReviewSubmission = reviewSubmissionId
+    ? idSellRequests.find((s) => s.id === reviewSubmissionId) || null
+    : null;
+  const activeInquiryChatTarget = inquiryChatId
+    ? inquiries.find((i) => i.id === inquiryChatId) || null
+    : null;
 
   const resetForm = () => {
     setEditingId(null);
@@ -473,45 +582,98 @@ export function AdminIdMarketPanel({
     setDescription('');
     setSpecifications('');
     setImageUrlsText('');
+    setEmbeddedPhotos([]);
     setVideoUrlsText('');
     setStatus('available');
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    if (!title.trim() || !gameName.trim()) {
+      onToast('error', 'Please enter a listing title and game name.');
+      return;
+    }
+    const parsedPrice = Number(price);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
+      onToast('error', 'Please enter a valid price (minimum NPR 1).');
+      return;
+    }
+
+    let normalizedImages: string[] = [];
+    let normalizedVideos: string[] = [];
     try {
+      const linkImages = imageUrlsText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((u) => normalizeOptionalMediaUrl(u, 'Photo URL'));
+      normalizedImages = [...embeddedPhotos, ...linkImages].filter(Boolean);
+
+      const totalImageChars = normalizedImages.reduce((sum, u) => sum + u.length, 0);
+      if (totalImageChars > 740_000) {
+        throw new Error(
+          'Attached device photos are too large for one listing. Remove a photo or upload via Google Drive.'
+        );
+      }
+
+      normalizedVideos = videoUrlsText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((raw) => {
+          if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+          const valid = normalizeExternalUrl(raw);
+          if (!valid) throw new Error('Please enter valid video URLs (or YouTube IDs).');
+          return valid;
+        });
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Invalid media URL.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const wasEditing = Boolean(editingId);
       await adminSaveGameIdListing({
         id: editingId || undefined,
-        title,
-        gameName,
-        price: Number(price),
+        title: title.trim(),
+        gameName: gameName.trim(),
+        price: Math.round(parsedPrice),
         rank,
         level,
         description,
         specifications,
-        imageUrls: imageUrlsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-        videoUrls: videoUrlsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+        imageUrls: normalizedImages,
+        videoUrls: normalizedVideos,
         status,
       });
       resetForm();
-      onToast('success', 'ID listing saved.');
+      onToast('success', wasEditing ? 'ID listing updated.' : 'ID listing published.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save listing.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const startEdit = (g: GameIdListing) => {
+    const allImages = g.imageUrls || [];
+    const embedded = allImages.filter((u) => u.trim().startsWith('data:image/'));
+    const links = allImages.filter((u) => !u.trim().startsWith('data:image/'));
     setEditingId(g.id);
     setTitle(g.title);
     setGameName(g.gameName);
     setPrice(String(g.price));
-    setRank(g.rank);
-    setLevel(g.level);
-    setDescription(g.description);
-    setSpecifications(g.specifications);
-    setImageUrlsText((g.imageUrls || []).join('\n'));
+    setRank(g.rank || '');
+    setLevel(g.level || '');
+    setDescription(g.description || '');
+    setSpecifications(g.specifications || '');
+    setEmbeddedPhotos(embedded);
+    setImageUrlsText(links.join('\n'));
     setVideoUrlsText((g.videoUrls || []).join('\n'));
     setStatus(g.status);
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const visibleSellRequests = idSellRequests.filter((s) =>
@@ -611,7 +773,7 @@ export function AdminIdMarketPanel({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setReviewSubmission(req)}
+                    onClick={() => setReviewSubmissionId(req.id)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -626,8 +788,9 @@ export function AdminIdMarketPanel({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <form
+          ref={formRef}
           onSubmit={handleSave}
-          className="lg:col-span-5 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3"
+          className="lg:col-span-5 scroll-mt-20 rounded-2xl bg-[#131620] border border-[#282E42] p-5 space-y-3"
         >
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[#F8FAFC]">
@@ -661,6 +824,7 @@ export function AdminIdMarketPanel({
             <input
               type="number"
               required
+              min={1}
               value={price}
               onChange={(e) => setPrice(e.target.value)}
               placeholder="Price NPR"
@@ -706,30 +870,61 @@ export function AdminIdMarketPanel({
             className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
           />
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-[#94A3B8]">Photos (one URL per line)</span>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[#94A3B8]">Photos (Device, Drive, or URLs)</span>
               <DriveUploadButton
                 section="game_ids"
                 label="Add Photo"
                 uploadedBy={adminEmail}
-                onUploaded={(url) =>
-                  setImageUrlsText((prev) => (prev ? `${prev}\n${url}` : url))
-                }
+                allowDirectImage
+                onUploaded={(url) => {
+                  if (url.startsWith('data:image/')) {
+                    setEmbeddedPhotos((prev) => [...prev, url]);
+                  } else {
+                    setImageUrlsText((prev) => (prev ? `${prev}\n${url}` : url));
+                  }
+                }}
                 onToast={onToast}
               />
             </div>
+            {embeddedPhotos.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {embeddedPhotos.map((photo, idx) => (
+                  <div
+                    key={`${idx}_${photo.length}`}
+                    className="relative w-16 h-16 rounded-lg overflow-hidden border border-[#282E42] bg-[#090B10]"
+                  >
+                    <img
+                      src={photo}
+                      alt={`Attached photo ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEmbeddedPhotos((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      aria-label="Remove attached photo"
+                      className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/80 text-rose-400 hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               rows={2}
               value={imageUrlsText}
               onChange={(e) => setImageUrlsText(e.target.value)}
-              placeholder="https://..."
+              placeholder="Or paste photo URLs (one per line)..."
               className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] font-mono text-[11px] text-[#F8FAFC]"
             />
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-[#94A3B8]">Showcase Videos (one URL per line)</span>
               <DriveUploadButton
                 section="game_ids"
@@ -753,10 +948,19 @@ export function AdminIdMarketPanel({
 
           <button
             type="submit"
-            className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+            disabled={saving}
+            className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
-            <span>{editingId ? 'Update Listing' : 'Publish ID Listing'}</span>
+            <span>
+              {saving
+                ? editingId
+                  ? 'Updating Listing...'
+                  : 'Publishing...'
+                : editingId
+                  ? 'Update Listing'
+                  : 'Publish ID Listing'}
+            </span>
           </button>
         </form>
 
@@ -794,11 +998,12 @@ export function AdminIdMarketPanel({
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
+                    <ConfirmDeleteButton
+                      ariaLabel="delete ID listing"
+                      onConfirm={async () => {
                         try {
                           await adminDeleteGameIdListing(g.id);
+                          if (editingId === g.id) resetForm();
                           onToast('info', 'ID listing deleted.');
                         } catch (err) {
                           onToast(
@@ -807,10 +1012,7 @@ export function AdminIdMarketPanel({
                           );
                         }
                       }}
-                      className="p-1.5 text-rose-400"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    />
                   </div>
                 </div>
               ))}
@@ -868,7 +1070,7 @@ export function AdminIdMarketPanel({
                       </select>
                       <button
                         type="button"
-                        onClick={() => setInquiryChatTarget(inq)}
+                        onClick={() => setInquiryChatId(inq.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1C2130] border border-[#282E42] hover:border-[#F59E0B] text-[11px] font-semibold text-[#F59E0B]"
                       >
                         <MessageSquare className="w-3 h-3" />
@@ -886,19 +1088,19 @@ export function AdminIdMarketPanel({
         </div>
       </div>
 
-      {reviewSubmission && (
+      {activeReviewSubmission && (
         <AdminIdSellReviewModal
-          submission={reviewSubmission}
-          fallbackAttachments={fallbackSellAttachmentsByRequest[reviewSubmission.id]}
-          fallbackMessages={fallbackMessagesByThread[reviewSubmission.id]}
+          submission={activeReviewSubmission}
+          fallbackAttachments={fallbackSellAttachmentsByRequest[activeReviewSubmission.id]}
+          fallbackMessages={fallbackMessagesByThread[activeReviewSubmission.id]}
           adminUid={adminUid}
           adminName={adminName}
-          onClose={() => setReviewSubmission(null)}
+          onClose={() => setReviewSubmissionId(null)}
           onToast={onToast}
         />
       )}
 
-      {inquiryChatTarget && (
+      {activeInquiryChatTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
           role="dialog"
@@ -909,12 +1111,12 @@ export function AdminIdMarketPanel({
               <div className="min-w-0">
                 <p className="text-xs font-bold text-[#F59E0B]">Buyer Inquiry Chat</p>
                 <h3 className="text-sm font-bold text-[#F8FAFC] truncate">
-                  {inquiryChatTarget.listingTitle} · {inquiryChatTarget.userName}
+                  {activeInquiryChatTarget.listingTitle} · {activeInquiryChatTarget.userName}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setInquiryChatTarget(null)}
+                onClick={() => setInquiryChatId(null)}
                 className="p-1 text-[#94A3B8] hover:text-white"
               >
                 <X className="w-5 h-5" />
@@ -923,14 +1125,14 @@ export function AdminIdMarketPanel({
             <div className="p-3">
               <ThreadChatPanel
                 parentCollection="id_inquiries"
-                parentId={inquiryChatTarget.id}
-                threadOwnerUid={inquiryChatTarget.userId}
-                fallbackMessages={fallbackMessagesByThread[inquiryChatTarget.id]}
+                parentId={activeInquiryChatTarget.id}
+                threadOwnerUid={activeInquiryChatTarget.userId}
+                fallbackMessages={fallbackMessagesByThread[activeInquiryChatTarget.id]}
                 currentUserId={adminUid}
                 currentUserName={adminName}
                 currentRole="admin"
                 dark
-                title={`Chat with ${inquiryChatTarget.userName}`}
+                title={`Chat with ${activeInquiryChatTarget.userName}`}
                 onToast={onToast}
               />
             </div>
@@ -1068,9 +1270,10 @@ export function AdminOrdersPanel({
                   <option value="cancel">cancel (refund)</option>
                 </select>
 
-                <button
-                  type="button"
-                  onClick={async () => {
+                <ConfirmDeleteButton
+                  ariaLabel="delete order"
+                  className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
+                  onConfirm={async () => {
                     try {
                       await adminDeleteOrder(o.id);
                       onToast('info', 'Order deleted.');
@@ -1081,11 +1284,7 @@ export function AdminOrdersPanel({
                       );
                     }
                   }}
-                  className="p-2 rounded-lg text-rose-400 hover:bg-[#1C2130]"
-                  aria-label="Delete order"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                />
               </div>
             </div>
           );
@@ -1508,6 +1707,7 @@ export function AdminUsersPanel({
 }) {
   const [searchText, setSearchText] = useState('');
   const [draftBalances, setDraftBalances] = useState<Record<string, string>>({});
+  const [savingUid, setSavingUid] = useState<string | null>(null);
 
   const filtered = users.filter((u) => {
     const q = searchText.trim().toLowerCase();
@@ -1559,17 +1759,35 @@ export function AdminUsersPanel({
                 />
                 <button
                   type="button"
+                  disabled={savingUid === u.userId}
                   onClick={async () => {
+                    if (val.trim() === '') {
+                      onToast('error', 'Please enter a valid wallet balance.');
+                      return;
+                    }
+                    const parsed = Number(val);
+                    if (!Number.isFinite(parsed) || parsed < 0) {
+                      onToast('error', 'Balance must be a valid non-negative number.');
+                      return;
+                    }
+                    setSavingUid(u.userId);
                     try {
-                      await adminUpdateUserBalance(u.userId, Number(val));
-                      onToast('success', `Updated ${u.name}'s wallet balance.`);
+                      await adminUpdateUserBalance(u.userId, Math.round(parsed));
+                      setDraftBalances((prev) => {
+                        const next = { ...prev };
+                        delete next[u.userId];
+                        return next;
+                      });
+                      onToast('success', `Updated ${u.name || 'Customer'}'s wallet balance.`);
                     } catch (err) {
                       onToast('error', err instanceof Error ? err.message : 'Update failed.');
+                    } finally {
+                      setSavingUid(null);
                     }
                   }}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50"
                 >
-                  Save NPR
+                  {savingUid === u.userId ? 'Saving...' : 'Save NPR'}
                 </button>
               </div>
             </div>
@@ -1695,9 +1913,9 @@ export function AdminMediaPanel({
                     <span>{copiedId === m.id ? 'Copied' : 'Copy URL'}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={async () => {
+                  <ConfirmDeleteButton
+                    ariaLabel="delete media record"
+                    onConfirm={async () => {
                       try {
                         await adminDeleteMediaRecord(m.id);
                         onToast('info', 'Media record deleted.');
@@ -1708,11 +1926,7 @@ export function AdminMediaPanel({
                         );
                       }
                     }}
-                    className="p-1.5 rounded-lg text-rose-400 hover:bg-[#1C2130]"
-                    aria-label="Delete media record"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  />
                 </div>
               </div>
             </div>

@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
   onSnapshot,
-  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -68,6 +67,16 @@ function stripEmbeddedReplies(raw: string): string {
   return raw.replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '').trim();
 }
 
+function tsMillis(ts: { toMillis?: () => number } | null | undefined): number {
+  if (ts === null) return Number.MAX_SAFE_INTEGER;
+  if (ts === undefined) return 0;
+  if (typeof ts.toMillis === 'function') {
+    const ms = ts.toMillis();
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
 function parseInquiryBucket(
   docs: Array<{ id: string; data: () => Record<string, unknown> }>
 ): {
@@ -127,11 +136,7 @@ function parseInquiryBucket(
   }
 
   for (const key of Object.keys(messagesByThread)) {
-    messagesByThread[key].sort(
-      (a, b) =>
-        (a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) -
-        (b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER)
-    );
+    messagesByThread[key].sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
   }
 
   return { inquiries, sellRequests, messagesByThread };
@@ -148,6 +153,7 @@ export function usePublicStoreData(user: User | null) {
   const [tutorials, setTutorials] = useState<TutorialDoc[]>([]);
   const [gameIds, setGameIds] = useState<GameIdListing[]>([]);
   const [syncing, setSyncing] = useState<boolean>(true);
+  const userUid = user?.uid || null;
 
   useEffect(() => {
     if (!db) {
@@ -185,17 +191,17 @@ export function usePublicStoreData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'categories'), orderBy('slot', 'asc')),
+        collection(db, 'categories'),
         (snap) => {
-          setCategories(
-            snap.docs.map((d) => ({
-              id: d.id,
-              name: String(d.data().name || ''),
-              slot: Number(d.data().slot ?? 1),
-              createdAt: d.data().createdAt,
-              updatedAt: d.data().updatedAt,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            name: String(d.data().name || ''),
+            slot: Number(d.data().slot ?? 1),
+            createdAt: d.data().createdAt,
+            updatedAt: d.data().updatedAt,
+          }));
+          list.sort((a, b) => a.slot - b.slot);
+          setCategories(list);
         },
         () => {}
       )
@@ -205,18 +211,17 @@ export function usePublicStoreData(user: User | null) {
       onSnapshot(
         collection(db, 'services'),
         (snap) => {
-          setServices(
-            snap.docs.map((d) => ({
-              id: d.id,
-              name: String(d.data().name || ''),
-              image: String(d.data().image || ''),
-              categoryId: String(d.data().categoryId || ''),
-              type: (d.data().type as ServiceDoc['type']) || 'uid',
-              rules: String(d.data().rules || ''),
-              createdAt: d.data().createdAt,
-              updatedAt: d.data().updatedAt,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            name: String(d.data().name || ''),
+            image: String(d.data().image || ''),
+            categoryId: String(d.data().categoryId || ''),
+            type: (d.data().type as ServiceDoc['type']) || 'uid',
+            rules: String(d.data().rules || ''),
+            createdAt: d.data().createdAt,
+            updatedAt: d.data().updatedAt,
+          }));
+          setServices(list);
         },
         () => {}
       )
@@ -224,16 +229,16 @@ export function usePublicStoreData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'banners'), orderBy('createdAt', 'desc')),
+        collection(db, 'banners'),
         (snap) => {
-          setBanners(
-            snap.docs.map((d) => ({
-              id: d.id,
-              image: String(d.data().image || ''),
-              title: String(d.data().title || ''),
-              createdAt: d.data().createdAt,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            image: String(d.data().image || ''),
+            title: String(d.data().title || ''),
+            createdAt: d.data().createdAt,
+          }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          setBanners(list);
         },
         () => {}
       )
@@ -241,17 +246,17 @@ export function usePublicStoreData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'tutorials'), orderBy('createdAt', 'desc')),
+        collection(db, 'tutorials'),
         (snap) => {
-          setTutorials(
-            snap.docs.map((d) => ({
-              id: d.id,
-              title: String(d.data().title || ''),
-              link: String(d.data().link || ''),
-              thumbnail: String(d.data().thumbnail || ''),
-              createdAt: d.data().createdAt,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            title: String(d.data().title || ''),
+            link: String(d.data().link || ''),
+            thumbnail: String(d.data().thumbnail || ''),
+            createdAt: d.data().createdAt,
+          }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          setTutorials(list);
         },
         () => {}
       )
@@ -259,31 +264,35 @@ export function usePublicStoreData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'game_ids'), orderBy('createdAt', 'desc')),
+        collection(db, 'game_ids'),
         (snap) => {
-          setGameIds(
-            snap.docs.map((d) => ({
-              id: d.id,
-              title: String(d.data().title || ''),
-              gameName: String(d.data().gameName || ''),
-              price: Number(d.data().price ?? 0),
-              rank: String(d.data().rank || ''),
-              level: String(d.data().level || ''),
-              description: String(d.data().description || ''),
-              specifications: String(d.data().specifications || ''),
-              imageUrls: Array.isArray(d.data().imageUrls) ? d.data().imageUrls : [],
-              videoUrls: Array.isArray(d.data().videoUrls) ? d.data().videoUrls : [],
-              status: d.data().status === 'sold' ? 'sold' : 'available',
-              createdAt: d.data().createdAt,
-              updatedAt: d.data().updatedAt,
-            }))
-          );
+          const list: GameIdListing[] = snap.docs.map((d) => ({
+            id: d.id,
+            title: String(d.data().title || ''),
+            gameName: String(d.data().gameName || ''),
+            price: Number(d.data().price ?? 0),
+            rank: String(d.data().rank || ''),
+            level: String(d.data().level || ''),
+            description: String(d.data().description || ''),
+            specifications: String(d.data().specifications || ''),
+            imageUrls: Array.isArray(d.data().imageUrls)
+              ? d.data().imageUrls.filter((x: unknown): x is string => typeof x === 'string')
+              : [],
+            videoUrls: Array.isArray(d.data().videoUrls)
+              ? d.data().videoUrls.filter((x: unknown): x is string => typeof x === 'string')
+              : [],
+            status: d.data().status === 'sold' ? 'sold' : 'available',
+            createdAt: d.data().createdAt,
+            updatedAt: d.data().updatedAt,
+          }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          setGameIds(list);
         },
         () => {}
       )
     );
 
-    if (user) {
+    if (userUid) {
       unsubs.push(
         onSnapshot(
           doc(db, 'admin', 'payment'),
@@ -298,12 +307,14 @@ export function usePublicStoreData(user: User | null) {
           () => {}
         )
       );
+    } else {
+      setPaymentNumbers(DEFAULT_PAYMENT_NUMBERS);
     }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [user]);
+  }, [userUid]);
 
   return {
     settings,
@@ -329,8 +340,12 @@ export function useCustomerData(user: User | null) {
     Record<string, ChatMessageDoc[]>
   >({});
 
+  const userUid = user?.uid || null;
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
+
   useEffect(() => {
-    if (!db || !user) {
+    if (!db || !userUid) {
       setUserProfile(null);
       setMyOrders([]);
       setMyDeposits([]);
@@ -345,14 +360,15 @@ export function useCustomerData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        doc(db, 'users', user.uid),
+        doc(db, 'users', userUid),
         (snap) => {
           if (snap.exists()) {
             const d = snap.data();
+            const currentUser = userRef.current;
             setUserProfile({
-              userId: String(d.userId || user.uid),
-              name: String(d.name || user.displayName || 'Customer'),
-              email: String(d.email || user.email || ''),
+              userId: String(d.userId || userUid),
+              name: String(d.name || currentUser?.displayName || 'Customer'),
+              email: String(d.email || currentUser?.email || ''),
               phone: d.phone ? String(d.phone) : undefined,
               photoURL: d.photoURL ? String(d.photoURL) : undefined,
               balance: Number(d.balance ?? 0),
@@ -367,13 +383,13 @@ export function useCustomerData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'orders'), where('userId', '==', user.uid)),
+        query(collection(db, 'orders'), where('userId', '==', userUid)),
         (snap) => {
           const list = snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<OrderDoc, 'id'>),
           }));
-          list.sort((a, b) => (b.date?.toMillis?.() ?? 0) - (a.date?.toMillis?.() ?? 0));
+          list.sort((a, b) => tsMillis(b.date) - tsMillis(a.date));
           setMyOrders(list);
         },
         () => {}
@@ -382,13 +398,13 @@ export function useCustomerData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'deposits'), where('userId', '==', user.uid)),
+        query(collection(db, 'deposits'), where('userId', '==', userUid)),
         (snap) => {
           const list = snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<DepositDoc, 'id'>),
           }));
-          list.sort((a, b) => (b.date?.toMillis?.() ?? 0) - (a.date?.toMillis?.() ?? 0));
+          list.sort((a, b) => tsMillis(b.date) - tsMillis(a.date));
           setMyDeposits(list);
         },
         () => {}
@@ -397,15 +413,11 @@ export function useCustomerData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'id_inquiries'), where('userId', '==', user.uid)),
+        query(collection(db, 'id_inquiries'), where('userId', '==', userUid)),
         (snap) => {
           const bucket = parseInquiryBucket(snap.docs);
-          bucket.inquiries.sort(
-            (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
-          );
-          bucket.sellRequests.sort(
-            (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
-          );
+          bucket.inquiries.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          bucket.sellRequests.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setMyIdInquiries(bucket.inquiries);
           setFallbackSellRequests(bucket.sellRequests);
           setMyFallbackMessagesByThread(bucket.messagesByThread);
@@ -416,14 +428,14 @@ export function useCustomerData(user: User | null) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'id_sell_requests'), where('userId', '==', user.uid)),
+        query(collection(db, 'id_sell_requests'), where('userId', '==', userUid)),
         (snap) => {
           const list = snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<IdSellSubmission, 'id'>),
             storageMode: 'primary' as const,
           }));
-          list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setPrimarySellRequests(list);
         },
         () => {
@@ -433,11 +445,11 @@ export function useCustomerData(user: User | null) {
     );
 
     return () => unsubs.forEach((u) => u());
-  }, [user]);
+  }, [userUid]);
 
   const myIdSellRequests = useMemo(() => {
     const merged = [...primarySellRequests, ...fallbackSellRequests];
-    merged.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+    merged.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
     return merged;
   }, [primarySellRequests, fallbackSellRequests]);
 
@@ -462,24 +474,21 @@ export function useServiceProducts(serviceId: string | null | undefined) {
     }
     setLoading(true);
     const unsub = onSnapshot(
-      query(
-        collection(db, 'services', serviceId, 'products'),
-        orderBy('price', 'asc')
-      ),
+      collection(db, 'services', serviceId, 'products'),
       (snap) => {
-        setProducts(
-          snap.docs.map((d) => ({
-            id: d.id,
-            serviceId,
-            name: String(d.data().name || ''),
-            price: Number(d.data().price ?? 0),
-            stockCount:
-              d.data().stockCount !== undefined ? Number(d.data().stockCount) : undefined,
-            trackStock: Boolean(d.data().trackStock),
-            createdAt: d.data().createdAt,
-            updatedAt: d.data().updatedAt,
-          }))
-        );
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          serviceId,
+          name: String(d.data().name || ''),
+          price: Number(d.data().price ?? 0),
+          stockCount:
+            d.data().stockCount !== undefined ? Number(d.data().stockCount) : undefined,
+          trackStock: Boolean(d.data().trackStock),
+          createdAt: d.data().createdAt,
+          updatedAt: d.data().updatedAt,
+        }));
+        list.sort((a, b) => a.price - b.price);
+        setProducts(list);
         setLoading(false);
       },
       () => setLoading(false)
@@ -560,14 +569,14 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'orders'), orderBy('date', 'desc')),
+        collection(db, 'orders'),
         (snap) => {
-          setAllOrders(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<OrderDoc, 'id'>),
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<OrderDoc, 'id'>),
+          }));
+          list.sort((a, b) => tsMillis(b.date) - tsMillis(a.date));
+          setAllOrders(list);
         },
         () => {}
       )
@@ -575,14 +584,14 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'deposits'), orderBy('date', 'desc')),
+        collection(db, 'deposits'),
         (snap) => {
-          setAllDeposits(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<DepositDoc, 'id'>),
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DepositDoc, 'id'>),
+          }));
+          list.sort((a, b) => tsMillis(b.date) - tsMillis(a.date));
+          setAllDeposits(list);
         },
         () => {}
       )
@@ -611,7 +620,7 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'payment_screenshots'), orderBy('createdAt', 'desc')),
+        collection(db, 'payment_screenshots'),
         (snap) => {
           const regularProofs: PaymentScreenshotDoc[] = [];
           const sellAttachments: Record<string, IdSellAttachment[]> = {};
@@ -640,10 +649,10 @@ export function useAdminData(enabled: boolean) {
             }
           }
 
+          regularProofs.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+
           for (const key of Object.keys(sellAttachments)) {
-            sellAttachments[key].sort(
-              (a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0)
-            );
+            sellAttachments[key].sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
           }
 
           setPaymentScreenshots(regularProofs);
@@ -655,15 +664,15 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'unpin_codes'), orderBy('addedAt', 'desc')),
+        collection(db, 'unpin_codes'),
         (snap) => {
-          setUnpinCodes(
-            snap.docs.map((d) => ({
-              id: d.id,
-              code: String(d.data().code || ''),
-              addedAt: d.data().addedAt,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            code: String(d.data().code || ''),
+            addedAt: d.data().addedAt,
+          }));
+          list.sort((a, b) => tsMillis(b.addedAt) - tsMillis(a.addedAt));
+          setUnpinCodes(list);
         },
         () => {}
       )
@@ -671,9 +680,11 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'id_inquiries'), orderBy('createdAt', 'desc')),
+        collection(db, 'id_inquiries'),
         (snap) => {
           const bucket = parseInquiryBucket(snap.docs);
+          bucket.inquiries.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          bucket.sellRequests.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setAllInquiries(bucket.inquiries);
           setFallbackIdSellRequests(bucket.sellRequests);
           setAllFallbackMessagesByThread(bucket.messagesByThread);
@@ -684,14 +695,14 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'media_uploads'), orderBy('createdAt', 'desc')),
+        collection(db, 'media_uploads'),
         (snap) => {
-          setMediaUploads(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<MediaUploadDoc, 'id'>),
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<MediaUploadDoc, 'id'>),
+          }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          setMediaUploads(list);
         },
         () => {}
       )
@@ -699,16 +710,16 @@ export function useAdminData(enabled: boolean) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'id_sell_requests'), orderBy('createdAt', 'desc')),
+        collection(db, 'id_sell_requests'),
         (snap) => {
           setIdSellRulesMissing(false);
-          setPrimaryIdSellRequests(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<IdSellSubmission, 'id'>),
-              storageMode: 'primary' as const,
-            }))
-          );
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<IdSellSubmission, 'id'>),
+            storageMode: 'primary' as const,
+          }));
+          list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          setPrimaryIdSellRequests(list);
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
@@ -724,7 +735,7 @@ export function useAdminData(enabled: boolean) {
 
   const allIdSellRequests = useMemo(() => {
     const merged = [...primaryIdSellRequests, ...fallbackIdSellRequests];
-    merged.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+    merged.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
     return merged;
   }, [primaryIdSellRequests, fallbackIdSellRequests]);
 
@@ -759,14 +770,14 @@ export function useIdSellAttachments(
     }
     setLoading(true);
     const unsub = onSnapshot(
-      query(collection(db, 'id_sell_requests', requestId, 'media'), orderBy('createdAt', 'asc')),
+      collection(db, 'id_sell_requests', requestId, 'media'),
       (snap) => {
-        setPrimaryAttachments(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<IdSellAttachment, 'id'>),
-          }))
-        );
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<IdSellAttachment, 'id'>),
+        }));
+        list.sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
+        setPrimaryAttachments(list);
         setLoading(false);
       },
       () => setLoading(false)
@@ -793,14 +804,14 @@ export function useThreadMessages(
       return;
     }
     const unsub = onSnapshot(
-      query(collection(db, parentCollection, parentId, 'messages'), orderBy('createdAt', 'asc')),
+      collection(db, parentCollection, parentId, 'messages'),
       (snap) => {
-        setSubMessages(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<ChatMessageDoc, 'id'>),
-          }))
-        );
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ChatMessageDoc, 'id'>),
+        }));
+        list.sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
+        setSubMessages(list);
       },
       () => {
         setSubMessages([]);
@@ -814,11 +825,7 @@ export function useThreadMessages(
     if (subMessages.length === 0) return fallbackMessages;
     const seen = new Set(subMessages.map((m) => m.id));
     const combined = [...subMessages, ...fallbackMessages.filter((m) => !seen.has(m.id))];
-    combined.sort(
-      (a, b) =>
-        (a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) -
-        (b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER)
-    );
+    combined.sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
     return combined;
   }, [subMessages, fallbackMessages]);
 }

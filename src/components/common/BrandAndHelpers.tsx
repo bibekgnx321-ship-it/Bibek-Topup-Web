@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -16,7 +16,13 @@ import {
   GOOGLE_OAUTH_CLIENT_ID,
   OFFICIAL_ESEWA_QR_URL,
 } from '../../config/firebase';
-import { resolvePlayableVideoUrl, safeExternalUrl } from '../../utils/format';
+import {
+  extractDriveFileId,
+  getDriveImageUrl,
+  normalizeExternalUrl,
+  resolvePlayableVideoUrl,
+  safeExternalUrl,
+} from '../../utils/format';
 
 export interface ToastMessage {
   id: string;
@@ -34,7 +40,7 @@ export function ToastStack({
   if (toasts.length === 0) return null;
   return (
     <div
-      className="fixed bottom-20 md:bottom-6 right-4 z-[90] flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[90] flex flex-col gap-2 pointer-events-none"
       aria-live="polite"
     >
       {toasts.map((t) => (
@@ -77,9 +83,26 @@ export function SafeImage({
   dark?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  const validSrc = src && (safeExternalUrl(src) || src.startsWith('data:') || src.startsWith('blob:'))
-    ? src
-    : null;
+
+  const validSrc = (() => {
+    if (!src || typeof src !== 'string') return null;
+    const trimmed = src.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('data:image/') || trimmed.startsWith('blob:')) {
+      return trimmed;
+    }
+    const normalized = normalizeExternalUrl(trimmed);
+    if (!normalized) return null;
+    if (/drive\.google\.com/i.test(normalized)) {
+      const fileId = extractDriveFileId(normalized);
+      if (fileId) return getDriveImageUrl(fileId);
+    }
+    return normalized;
+  })();
+
+  useEffect(() => {
+    setFailed(false);
+  }, [validSrc]);
 
   if (!validSrc || failed) {
     return (
@@ -139,6 +162,7 @@ export function OfficialEsewaQrCard({
     setDownloading(true);
     try {
       const resp = await fetch(OFFICIAL_ESEWA_QR_URL, { mode: 'cors' });
+      if (!resp.ok) throw new Error('QR download failed');
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -147,7 +171,7 @@ export function OfficialEsewaQrCard({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       onCopy('Official eSewa QR downloaded.');
     } catch {
       const a = document.createElement('a');
@@ -246,7 +270,19 @@ export function VideoPlayerModal({
   onClose: () => void;
 }) {
   const resolved = resolvePlayableVideoUrl(rawUrl);
-  const safeExternal = safeExternalUrl(resolved.url);
+  const safeDirect = resolved.kind === 'direct' ? safeExternalUrl(resolved.url) : null;
+  const driveId = /drive\.google\.com|drive\.usercontent\.google\.com/i.test(rawUrl)
+    ? extractDriveFileId(rawUrl)
+    : null;
+  const safeExternal =
+    (driveId ? `https://drive.google.com/file/d/${driveId}/view` : null) ||
+    safeExternalUrl(resolved.url) ||
+    normalizeExternalUrl(rawUrl);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  useEffect(() => {
+    setVideoFailed(false);
+  }, [rawUrl]);
 
   return (
     <div
@@ -271,12 +307,13 @@ export function VideoPlayerModal({
         </div>
 
         <div className="p-4 bg-[#090B10]">
-          {resolved.kind === 'direct' ? (
+          {safeDirect && !videoFailed ? (
             <video
-              src={resolved.url}
+              src={safeDirect}
               controls
               autoPlay
               playsInline
+              onError={() => setVideoFailed(true)}
               className="w-full max-h-[70vh] rounded-xl bg-black"
             >
               Your browser does not support HTML5 video playback.
@@ -287,7 +324,9 @@ export function VideoPlayerModal({
                 <Play className="w-7 h-7" />
               </div>
               <p className="text-sm text-[#94A3B8] max-w-md mx-auto">
-                This tutorial is hosted externally ({resolved.kind === 'youtube' ? 'YouTube' : 'External link'}). Open it safely in a new tab to watch.
+                {videoFailed
+                  ? 'Inline playback is unavailable for this video format. Open it directly in a new tab to watch.'
+                  : `This video is hosted externally (${resolved.kind === 'youtube' ? 'YouTube' : 'External link'}). Open it safely in a new tab to watch.`}
               </p>
               {safeExternal ? (
                 <a

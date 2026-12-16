@@ -4,8 +4,28 @@ import { getDriveImageUrl, getDriveVideoUrl } from './format';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const ROOT_FOLDER_NAME = 'BibekTopup_Public_Media';
+const TOKEN_STORAGE_KEY = 'btc_gdrive_token_v1';
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 
-let cachedToken: { accessToken: string; expiresAt: number } | null = null;
+interface StoredToken {
+  accessToken: string;
+  expiresAt: number;
+}
+
+let cachedToken: StoredToken | null = loadStoredToken();
+const tokenListeners = new Set<() => void>();
+
+export class DriveAuthError extends Error {
+  code: 'popup_blocked' | 'popup_closed' | 'token_expired' | 'script_unavailable' | 'auth_failed';
+  constructor(
+    code: DriveAuthError['code'],
+    message: string
+  ) {
+    super(message);
+    this.name = 'DriveAuthError';
+    this.code = code;
+  }
+}
 
 declare global {
   interface Window {
@@ -15,6 +35,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hint?: string;
             callback: (resp: {
               access_token?: string;
               expires_in?: number;
@@ -29,39 +50,195 @@ declare global {
   }
 }
 
-export async function requestDriveAccessToken(forcePrompt = false): Promise<string> {
-  if (!forcePrompt && cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
+function loadStoredToken(): StoredToken | null {
+  try {
+    const raw = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredToken>;
+    if (
+      typeof parsed.accessToken === 'string' &&
+      parsed.accessToken.length > 0 &&
+      typeof parsed.expiresAt === 'number' &&
+      Date.now() < parsed.expiresAt - 60_000
+    ) {
+      return { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+    }
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // sessionStorage unavailable (e.g. restricted browsing)
+  }
+  return null;
+}
+
+function saveStoredToken(token: StoredToken | null): void {
+  cachedToken = token;
+  try {
+    if (token) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(token));
+    } else {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota / privacy errors
+  }
+  tokenListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+function ensureGisScriptInjected(): void {
+  if (typeof document === 'undefined') return;
+  if (document.querySelector(`script[src^="${GIS_SCRIPT_SRC}"]`)) return;
+  const script = document.createElement('script');
+  script.src = GIS_SCRIPT_SRC;
+  script.async = true;
+  script.defer = true;
+  document.head.appendChild(script);
+}
+
+export function getCachedDriveToken(): string | null {
+  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
     return cachedToken.accessToken;
   }
+  if (cachedToken) {
+    saveStoredToken(null);
+  }
+  return null;
+}
 
-  if (!window.google?.accounts?.oauth2) {
-    throw new Error(
-      'Google Identity Services script is still loading or blocked. Please allow accounts.google.com and try again.'
+export function hasValidDriveToken(): boolean {
+  return getCachedDriveToken() !== null;
+}
+
+export function clearDriveAccessToken(): void {
+  saveStoredToken(null);
+}
+
+export function subscribeDriveToken(listener: () => void): () => void {
+  tokenListeners.add(listener);
+  return () => {
+    tokenListeners.delete(listener);
+  };
+}
+
+/**
+ * Must be invoked synchronously inside a direct user click handler when no token
+ * is cached, otherwise mobile browsers (e.g. Android Chrome) block the OAuth popup.
+ */
+export function requestDriveAccessToken(opts?: {
+  forcePrompt?: boolean;
+  loginHint?: string;
+}): Promise<string> {
+  const forcePrompt = Boolean(opts?.forcePrompt);
+  if (!forcePrompt) {
+    const existing = getCachedDriveToken();
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+  }
+
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    ensureGisScriptInjected();
+    return Promise.reject(
+      new DriveAuthError(
+        'script_unavailable',
+        'Google Drive sign-in is still loading. Wait a moment and tap again, or use "From Device" to attach a photo directly.'
+      )
     );
   }
 
   return new Promise<string>((resolve, reject) => {
-    const client = window.google!.accounts!.oauth2!.initTokenClient({
-      client_id: GOOGLE_OAUTH_CLIENT_ID,
-      scope: DRIVE_SCOPE,
-      callback: (resp) => {
-        if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'Google Drive sign-in cancelled.'));
-          return;
-        }
-        const ttlMs = (resp.expires_in || 3600) * 1000;
-        cachedToken = {
-          accessToken: resp.access_token,
-          expiresAt: Date.now() + ttlMs,
-        };
-        resolve(resp.access_token);
-      },
-      error_callback: (err) => {
-        reject(new Error(err.message || err.type || 'Google OAuth popup failed.'));
-      },
-    });
-    client.requestAccessToken({ prompt: forcePrompt ? 'consent' : '' });
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+
+    try {
+      const client = oauth2.initTokenClient({
+        client_id: GOOGLE_OAUTH_CLIENT_ID,
+        scope: DRIVE_SCOPE,
+        ...(opts?.loginHint ? { hint: opts.loginHint } : {}),
+        callback: (resp) => {
+          if (resp.error || !resp.access_token) {
+            const rawErr = (resp.error || '').toLowerCase();
+            const msg =
+              rawErr === 'access_denied'
+                ? 'Google Drive access was denied.'
+                : resp.error_description || resp.error || 'Google Drive sign-in cancelled.';
+            finish(() => reject(new DriveAuthError('auth_failed', msg)));
+            return;
+          }
+          const ttlMs = (resp.expires_in || 3600) * 1000;
+          saveStoredToken({
+            accessToken: resp.access_token,
+            expiresAt: Date.now() + ttlMs,
+          });
+          finish(() => resolve(resp.access_token!));
+        },
+        error_callback: (err) => {
+          const type = (err.type || '').toLowerCase();
+          if (type === 'popup_failed_to_open') {
+            finish(() =>
+              reject(
+                new DriveAuthError(
+                  'popup_blocked',
+                  'Browser blocked the Google popup. Allow pop-ups for this site or use "From Device" to upload photos directly.'
+                )
+              )
+            );
+            return;
+          }
+          if (type === 'popup_closed') {
+            finish(() =>
+              reject(
+                new DriveAuthError(
+                  'popup_closed',
+                  'Google Drive sign-in popup was closed before finishing.'
+                )
+              )
+            );
+            return;
+          }
+          finish(() =>
+            reject(
+              new DriveAuthError(
+                'auth_failed',
+                err.message || err.type || 'Google Drive sign-in failed.'
+              )
+            )
+          );
+        },
+      });
+      client.requestAccessToken({ prompt: forcePrompt ? 'consent' : '' });
+    } catch (err) {
+      finish(() =>
+        reject(
+          new DriveAuthError(
+            'auth_failed',
+            err instanceof Error ? err.message : 'Could not start Google Drive sign-in.'
+          )
+        )
+      );
+    }
   });
+}
+
+async function readDriveErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const text = await res.text();
+    if (!text) return fallback;
+    const json = JSON.parse(text) as { error?: { message?: string } };
+    return json.error?.message ? `${fallback}: ${json.error.message}` : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 async function findOrCreateFolder(
@@ -80,8 +257,15 @@ async function findOrCreateFolder(
       headers: { Authorization: `Bearer ${token}` },
     }
   );
+  if (searchRes.status === 401) {
+    clearDriveAccessToken();
+    throw new DriveAuthError(
+      'token_expired',
+      'Google Drive session expired. Tap again to reconnect and upload.'
+    );
+  }
   if (!searchRes.ok) {
-    throw new Error('Failed to query Google Drive folder.');
+    throw new Error(await readDriveErrorMessage(searchRes, 'Failed to query Google Drive folder'));
   }
   const searchJson = (await searchRes.json()) as { files?: Array<{ id: string }> };
   if (searchJson.files && searchJson.files.length > 0) {
@@ -100,8 +284,15 @@ async function findOrCreateFolder(
       ...(parentId ? { parents: [parentId] } : {}),
     }),
   });
+  if (createRes.status === 401) {
+    clearDriveAccessToken();
+    throw new DriveAuthError(
+      'token_expired',
+      'Google Drive session expired. Tap again to reconnect and upload.'
+    );
+  }
   if (!createRes.ok) {
-    throw new Error('Failed to create Google Drive folder.');
+    throw new Error(await readDriveErrorMessage(createRes, 'Failed to create Google Drive folder'));
   }
   const created = (await createRes.json()) as { id: string };
   return created.id;
@@ -121,7 +312,8 @@ export interface DriveUploadResult {
 export async function uploadMediaToGoogleDrive(
   file: File,
   section: MediaSection,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  tokenOverride?: string
 ): Promise<DriveUploadResult> {
   const isImage = file.type.startsWith('image/');
   const isVideo = file.type.startsWith('video/');
@@ -132,14 +324,18 @@ export async function uploadMediaToGoogleDrive(
   const maxBytes = isImage ? 10 * 1024 * 1024 : 100 * 1024 * 1024;
   if (file.size > maxBytes) {
     throw new Error(
-      isImage
-        ? 'Image size exceeds 10 MB limit.'
-        : 'Video size exceeds 100 MB limit.'
+      isImage ? 'Image size exceeds 10 MB limit.' : 'Video size exceeds 100 MB limit.'
     );
   }
 
   onProgress?.(10);
-  const token = await requestDriveAccessToken();
+  const token = tokenOverride || getCachedDriveToken();
+  if (!token) {
+    throw new DriveAuthError(
+      'token_expired',
+      'Please connect Google Drive first by tapping the button again.'
+    );
+  }
   onProgress?.(20);
 
   const rootFolderId = await findOrCreateFolder(token, ROOT_FOLDER_NAME);
@@ -166,9 +362,17 @@ export async function uploadMediaToGoogleDrive(
     }
   );
 
+  if (initRes.status === 401) {
+    clearDriveAccessToken();
+    throw new DriveAuthError(
+      'token_expired',
+      'Google Drive session expired. Tap again to reconnect and upload.'
+    );
+  }
   if (!initRes.ok) {
-    const errText = await initRes.text().catch(() => '');
-    throw new Error(`Google Drive upload init failed (${initRes.status}): ${errText}`);
+    throw new Error(
+      await readDriveErrorMessage(initRes, `Google Drive upload init failed (${initRes.status})`)
+    );
   }
 
   const uploadUrl = initRes.headers.get('Location');
@@ -193,6 +397,14 @@ export async function uploadMediaToGoogleDrive(
         } catch {
           reject(new Error('Invalid response from Google Drive upload.'));
         }
+      } else if (xhr.status === 401) {
+        clearDriveAccessToken();
+        reject(
+          new DriveAuthError(
+            'token_expired',
+            'Google Drive session expired. Tap again to reconnect and upload.'
+          )
+        );
       } else {
         reject(new Error(`Google Drive upload failed (${xhr.status}).`));
       }
@@ -220,7 +432,12 @@ export async function uploadMediaToGoogleDrive(
   );
 
   if (!permRes.ok) {
-    throw new Error('Uploaded to Google Drive, but failed to set public reader permission.');
+    throw new Error(
+      await readDriveErrorMessage(
+        permRes,
+        'Uploaded to Google Drive, but failed to make the file public'
+      )
+    );
   }
 
   onProgress?.(100);

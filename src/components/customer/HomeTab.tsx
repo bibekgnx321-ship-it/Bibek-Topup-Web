@@ -21,7 +21,7 @@ import type {
   OrderDoc,
   ServiceDoc,
 } from '../../types';
-import { buildWhatsAppUrl, formatNpr, formatTimestamp, safeExternalUrl } from '../../utils/format';
+import { buildWhatsAppUrl, formatNpr, formatTimestamp, normalizeExternalUrl } from '../../utils/format';
 import { SafeImage } from '../common/BrandAndHelpers';
 
 export function HomeTab({
@@ -63,11 +63,20 @@ export function HomeTab({
     }
   }, [banners.length, bannerIdx]);
 
+  useEffect(() => {
+    if (activeCategoryId !== 'all' && !categories.some((c) => c.id === activeCategoryId)) {
+      setActiveCategoryId('all');
+    }
+  }, [activeCategoryId, categories]);
+
+  const safeBannerIdx = banners[bannerIdx] ? bannerIdx : 0;
+  const safeBanner = banners[safeBannerIdx] || banners[0];
+
   const availableIdsCount = gameIds.filter((g) => g.status === 'available').length;
   const whatsappUrl = buildWhatsAppUrl(settings.whatsapp);
-  const telegramUrl = safeExternalUrl(settings.telegram);
-  const appDownloadUrl = safeExternalUrl(settings.appLink);
-  const promoLink = safeExternalUrl(settings.promoImageLink);
+  const telegramUrl = normalizeExternalUrl(settings.telegram);
+  const appDownloadUrl = normalizeExternalUrl(settings.appLink);
+  const promoLink = normalizeExternalUrl(settings.promoImageLink);
 
   const sortedCategories = [...categories].sort((a, b) => a.slot - b.slot);
   const visibleServices =
@@ -112,20 +121,20 @@ export function HomeTab({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Banner Carousel */}
         <div className="lg:col-span-8 relative rounded-2xl overflow-hidden border border-[#E2E8F0] bg-white min-h-[210px] sm:min-h-[280px] flex flex-col justify-between">
-          {banners.length > 0 ? (
+          {safeBanner ? (
             <>
               <div className="relative w-full h-56 sm:h-72 lg:h-full">
                 <SafeImage
-                  src={banners[bannerIdx]?.image}
-                  alt={banners[bannerIdx]?.title || 'Storefront Promotion'}
+                  src={safeBanner.image}
+                  alt={safeBanner.title || 'Storefront Promotion'}
                   className="w-full h-full object-cover"
-                  fallbackLabel={banners[bannerIdx]?.title || settings.siteName}
+                  fallbackLabel={safeBanner.title || settings.siteName}
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
-                {banners[bannerIdx]?.title && (
+                {safeBanner.title && (
                   <div className="absolute bottom-4 left-4 right-16">
                     <h2 className="text-white text-lg sm:text-2xl font-bold tracking-tight line-clamp-2">
-                      {banners[bannerIdx].title}
+                      {safeBanner.title}
                     </h2>
                   </div>
                 )}
@@ -161,7 +170,7 @@ export function HomeTab({
                       onClick={() => setBannerIdx(i)}
                       aria-label={`Slide ${i + 1}`}
                       className={`h-1.5 rounded-full transition-all ${
-                        i === bannerIdx ? 'w-5 bg-white' : 'w-1.5 bg-white/50'
+                        i === safeBannerIdx ? 'w-5 bg-white' : 'w-1.5 bg-white/50'
                       }`}
                     />
                   ))}
@@ -334,6 +343,25 @@ export function HomeTab({
             <p className="text-xs text-[#475569]">
               Services added in the Admin Console will appear here automatically in real time.
             </p>
+          </div>
+        ) : visibleServices.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-[#E2E8F0] p-10 text-center space-y-3">
+            <Gamepad2 className="w-8 h-8 text-slate-400 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[#0F172A]">
+                No services in this category yet
+              </p>
+              <p className="text-xs text-[#475569]">
+                Check another category or browse all available top-up services.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveCategoryId('all')}
+              className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-[#0284C7] text-white text-xs font-bold hover:bg-sky-700 transition-colors"
+            >
+              Show All Games
+            </button>
           </div>
         ) : (
           <div className="space-y-6">

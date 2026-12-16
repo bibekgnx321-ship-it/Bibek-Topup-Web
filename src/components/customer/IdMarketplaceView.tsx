@@ -28,7 +28,7 @@ import type {
   IdSellSubmission,
   UserProfile,
 } from '../../types';
-import { formatNpr, formatTimestamp } from '../../utils/format';
+import { formatNpr, formatTimestamp, maskFallbackEmail } from '../../utils/format';
 import {
   MAX_ID_SCREENSHOT_BYTES,
   compressImageWithLimit,
@@ -60,7 +60,7 @@ export function IdMarketplaceView({
 }) {
   const [sectionTab, setSectionTab] = useState<'browse' | 'sell' | 'inquiries'>('browse');
   const [filterStatus, setFilterStatus] = useState<'all' | 'available' | 'sold'>('all');
-  const [selectedListing, setSelectedListing] = useState<GameIdListing | null>(null);
+  const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
   const [photoIndex, setPhotoIndex] = useState(0);
   const [videoModal, setVideoModal] = useState<{ title: string; url: string } | null>(null);
 
@@ -103,12 +103,39 @@ export function IdMarketplaceView({
     }
   }, [userProfile?.phone]);
 
+  const selectedListing = selectedListingId
+    ? gameIds.find((g) => g.id === selectedListingId) || null
+    : null;
+  const safePhotoIndex =
+    selectedListing && selectedListing.imageUrls.length > 0
+      ? Math.min(photoIndex, selectedListing.imageUrls.length - 1)
+      : 0;
+
+  useEffect(() => {
+    if (
+      selectedListing &&
+      selectedListing.imageUrls.length > 0 &&
+      photoIndex >= selectedListing.imageUrls.length
+    ) {
+      setPhotoIndex(0);
+    }
+  }, [selectedListing, photoIndex]);
+
+  useEffect(() => {
+    const objectUrl = videoClip?.previewObjectUrl;
+    return () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [videoClip]);
+
   const filteredListings = gameIds.filter((g) =>
     filterStatus === 'all' ? true : g.status === filterStatus
   );
 
   const handleOpenListing = (listing: GameIdListing) => {
-    setSelectedListing(listing);
+    setSelectedListingId(listing.id);
     setPhotoIndex(0);
     setContactInfo(userProfile?.phone || '');
     setMessage('');
@@ -124,14 +151,14 @@ export function IdMarketplaceView({
         listing: selectedListing,
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail: userProfile?.email || user.email || '',
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         contactInfo,
         requestType,
         message,
       });
       onToast('success', 'Request sent! You can now chat live with Admin.');
       setMessage('');
-      setSelectedListing(null);
+      setSelectedListingId(null);
       setSectionTab('inquiries');
       setChatTarget({
         collection: 'id_inquiries',
@@ -168,6 +195,7 @@ export function IdMarketplaceView({
     try {
       const remainingSlots = Math.max(0, 5 - idShots.length);
       const picked = files.slice(0, remainingSlots);
+      if (picked.length === 0) return;
       const compressedList: CompressedScreenshot[] = [];
       for (const f of picked) {
         compressedList.push(await compressImageWithLimit(f, MAX_ID_SCREENSHOT_BYTES, 1280));
@@ -241,7 +269,7 @@ export function IdMarketplaceView({
       const { id: reqId, storageMode } = await submitCustomerIdSellRequest({
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail: userProfile?.email || user.email || '',
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         contactInfo: sellContact,
         gameName: sellGameName,
         title: submittedTitle,
@@ -325,11 +353,11 @@ export function IdMarketplaceView({
 
       {/* Section Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E2E8F0]">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E2E8F0] overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setSectionTab('browse')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               sectionTab === 'browse'
                 ? 'bg-[#0284C7] text-white'
                 : 'text-[#475569] hover:text-[#0F172A]'
@@ -340,7 +368,7 @@ export function IdMarketplaceView({
           <button
             type="button"
             onClick={() => setSectionTab('sell')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               sectionTab === 'sell'
                 ? 'bg-[#0284C7] text-white'
                 : 'text-[#475569] hover:text-[#0F172A]'
@@ -351,7 +379,7 @@ export function IdMarketplaceView({
           <button
             type="button"
             onClick={() => setSectionTab('inquiries')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               sectionTab === 'inquiries'
                 ? 'bg-[#0284C7] text-white'
                 : 'text-[#475569] hover:text-[#0F172A]'
@@ -883,26 +911,40 @@ export function IdMarketplaceView({
                 </label>
                 <input
                   type="text"
+                  inputMode="url"
                   value={sellVideoUrl}
                   onChange={(e) => setSellVideoUrl(e.target.value)}
                   placeholder="Paste Google Drive / YouTube / MP4 video link..."
                   className="w-full px-3.5 py-2 rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] font-mono text-xs text-[#0F172A]"
                 />
-                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] hover:border-[#0284C7] cursor-pointer text-xs font-semibold text-[#0F172A]">
-                  <Video className="w-4 h-4 text-[#0284C7]" />
-                  <span>
-                    {videoClip
-                      ? `Clip Ready: ${videoClip.fileName} (${Math.round(videoClip.sizeBytes / 1024)} KB)`
-                      : 'Or Attach Short Video Clip (max 650 KB)'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="video/mp4,video/webm,video/*"
-                    onChange={handlePickVideoClip}
-                    className="hidden"
-                    disabled={mediaBusy}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] hover:border-[#0284C7] cursor-pointer text-xs font-semibold text-[#0F172A]">
+                    <Video className="w-4 h-4 text-[#0284C7]" />
+                    <span>
+                      {videoClip
+                        ? `Clip Ready: ${videoClip.fileName} (${Math.round(videoClip.sizeBytes / 1024)} KB)`
+                        : 'Or Attach Short Video Clip (max 650 KB)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/*"
+                      onChange={handlePickVideoClip}
+                      className="hidden"
+                      disabled={mediaBusy}
+                    />
+                  </label>
+                  {videoClip && (
+                    <button
+                      type="button"
+                      onClick={() => setVideoClip(null)}
+                      disabled={mediaBusy || sellSubmitting}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#E11D48]/10 text-[#be123c] border border-[#E11D48]/30 hover:bg-[#E11D48]/20 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -950,7 +992,7 @@ export function IdMarketplaceView({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedListing(null)}
+                onClick={() => setSelectedListingId(null)}
                 className="p-1.5 rounded-lg text-[#475569] hover:text-[#0F172A]"
               >
                 <X className="w-5 h-5" />
@@ -962,8 +1004,8 @@ export function IdMarketplaceView({
                 <div className="space-y-2">
                   <div className="relative aspect-video rounded-xl overflow-hidden bg-[#EBF0F7]">
                     <SafeImage
-                      src={selectedListing.imageUrls[photoIndex]}
-                      alt={`${selectedListing.title} photo ${photoIndex + 1}`}
+                      src={selectedListing.imageUrls[safePhotoIndex]}
+                      alt={`${selectedListing.title} photo ${safePhotoIndex + 1}`}
                       className="w-full h-full object-contain bg-slate-950"
                       fallbackLabel={selectedListing.title}
                     />
@@ -1002,7 +1044,7 @@ export function IdMarketplaceView({
                           type="button"
                           onClick={() => setPhotoIndex(idx)}
                           className={`w-16 h-12 rounded-lg overflow-hidden border-2 shrink-0 ${
-                            idx === photoIndex ? 'border-[#0284C7]' : 'border-transparent'
+                            idx === safePhotoIndex ? 'border-[#0284C7]' : 'border-transparent'
                           }`}
                         >
                           <SafeImage src={u} alt="" className="w-full h-full object-cover" />
@@ -1078,7 +1120,7 @@ export function IdMarketplaceView({
                   onSubmit={handleSubmitInquiry}
                   className="rounded-2xl bg-[#F4F7FB] border border-[#E2E8F0] p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4 text-[#10B981]" />
                       <span>Submit Purchase Request / Inquiry</span>
@@ -1192,7 +1234,7 @@ export function IdMarketplaceView({
                 fallbackMessages={fallbackMessagesByThread[chatTarget.id]}
                 currentUserId={user.uid}
                 currentUserName={userProfile?.name || user.displayName || 'Customer'}
-                currentUserEmail={userProfile?.email || user.email || ''}
+                currentUserEmail={userProfile?.email || user.email || maskFallbackEmail(user.uid)}
                 currentRole="customer"
                 title="Direct Chat with Admin"
                 onToast={onToast}

@@ -113,17 +113,30 @@ export function AdminIdSellReviewModal({
     fallbackAttachments
   );
   const [adminNote, setAdminNote] = useState(submission.adminNote || '');
-  const [publishToMarket, setPublishToMarket] = useState(true);
+  const [publishToMarket, setPublishToMarket] = useState(!submission.publishedListingId);
   const [listedPrice, setListedPrice] = useState(String(submission.askingPrice || ''));
   const [busy, setBusy] = useState(false);
   const [zoomed, setZoomed] = useState<{ url: string; label: string } | null>(null);
   const [videoModalUrl, setVideoModalUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    setAdminNote(submission.adminNote || '');
+    setListedPrice(String(submission.askingPrice || ''));
+    setPublishToMarket(!submission.publishedListingId);
+  }, [submission.id]);
+
   const handleDecision = async (decision: 'approved' | 'rejected') => {
+    const shouldPublish = decision === 'approved' && publishToMarket && !submission.publishedListingId;
+    const parsedListedPrice = Number(listedPrice);
+    if (shouldPublish && (!Number.isFinite(parsedListedPrice) || parsedListedPrice < 50)) {
+      onToast('error', 'Please enter a valid storefront listing price (minimum NPR 50).');
+      return;
+    }
+
     setBusy(true);
     try {
       let idShowcaseDataUrls: string[] = [];
-      if (decision === 'approved' && publishToMarket) {
+      if (shouldPublish) {
         const rawUrls = attachments
           .filter((a) => a.kind === 'id_screenshot')
           .map((a) => firestoreBytesToDataUrl(a.mediaBlob, a.mimeType || 'image/jpeg'))
@@ -138,8 +151,8 @@ export function AdminIdSellReviewModal({
         storageMode: submission.storageMode,
         decision,
         adminNote,
-        publishToMarket: decision === 'approved' && publishToMarket,
-        listedPrice: Number(listedPrice) || submission.askingPrice,
+        publishToMarket: shouldPublish,
+        listedPrice: shouldPublish ? Math.round(parsedListedPrice) : submission.askingPrice,
         showcaseImageDataUrls: idShowcaseDataUrls,
       });
 
@@ -274,28 +287,36 @@ export function AdminIdSellReviewModal({
             <div className="rounded-xl bg-[#090B10] border border-[#282E42] p-4 space-y-3">
               <h4 className="text-xs font-bold text-[#F8FAFC]">Admin Decision</h4>
 
-              <label className="flex items-center gap-2 text-xs text-[#F8FAFC]">
-                <input
-                  type="checkbox"
-                  checked={publishToMarket}
-                  onChange={(e) => setPublishToMarket(e.target.checked)}
-                />
-                <span>Also publish approved ID live to Storefront ID Market</span>
-              </label>
-
-              {publishToMarket && !submission.publishedListingId && (
-                <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">
-                    Storefront Listing Price (NPR)
+              {submission.publishedListingId ? (
+                <p className="text-xs font-semibold text-emerald-300 bg-[#10B981]/10 border border-[#10B981]/30 rounded-lg px-3 py-2">
+                  Already published live to Storefront ID Market.
+                </p>
+              ) : (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-[#F8FAFC]">
+                    <input
+                      type="checkbox"
+                      checked={publishToMarket}
+                      onChange={(e) => setPublishToMarket(e.target.checked)}
+                    />
+                    <span>Also publish approved ID live to Storefront ID Market</span>
                   </label>
-                  <input
-                    type="number"
-                    min={50}
-                    value={listedPrice}
-                    onChange={(e) => setListedPrice(e.target.value)}
-                    className="w-40 px-3 py-1.5 rounded-lg bg-[#131620] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
-                  />
-                </div>
+
+                  {publishToMarket && (
+                    <div>
+                      <label className="block text-[11px] text-[#94A3B8] mb-1">
+                        Storefront Listing Price (NPR)
+                      </label>
+                      <input
+                        type="number"
+                        min={50}
+                        value={listedPrice}
+                        onChange={(e) => setListedPrice(e.target.value)}
+                        className="w-40 px-3 py-1.5 rounded-lg bg-[#131620] border border-[#282E42] font-mono text-xs text-[#F8FAFC]"
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
               <input

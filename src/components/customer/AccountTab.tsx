@@ -12,7 +12,9 @@ import {
 import { auth } from '../../config/firebase';
 import { updateMyPhone } from '../../services/firestoreService';
 import type { OrderDoc, UserProfile } from '../../types';
+import { clearDriveAccessToken } from '../../utils/driveUpload';
 import { formatNpr, isWithinLastDays } from '../../utils/format';
+import { SafeImage } from '../common/BrandAndHelpers';
 
 export function AccountTab({
   user,
@@ -68,8 +70,13 @@ export function AccountTab({
 
   const handleSignOut = async () => {
     if (!auth) return;
-    await signOut(auth);
-    onToast('info', 'Signed out.');
+    try {
+      clearDriveAccessToken();
+      await signOut(auth);
+      onToast('info', 'Signed out.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to sign out.');
+    }
   };
 
   return (
@@ -79,11 +86,11 @@ export function AccountTab({
         <div className="flex items-center gap-4">
           <div className="w-16 h-16 rounded-2xl bg-[#EBF0F7] border border-[#E2E8F0] overflow-hidden flex items-center justify-center shrink-0">
             {userProfile?.photoURL || user.photoURL ? (
-              <img
-                src={userProfile?.photoURL || user.photoURL || ''}
+              <SafeImage
+                src={userProfile?.photoURL || user.photoURL}
                 alt={userProfile?.name || 'Profile'}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
+                fallbackLabel={userProfile?.name || user.displayName || 'User'}
               />
             ) : (
               <UserIcon className="w-7 h-7 text-[#475569]" />

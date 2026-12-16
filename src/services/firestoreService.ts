@@ -33,6 +33,7 @@ import type {
 } from '../types';
 import {
   maskFallbackEmail,
+  normalizeOptionalMediaUrl,
   safeExternalUrl,
   sanitizeTrxDocId,
   sanitizeTrxId,
@@ -50,7 +51,17 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
   const firestore = requireDb();
   const userRef = doc(firestore, 'users', user.uid);
   const snap = await getDoc(userRef);
-  if (snap.exists()) return;
+  if (snap.exists()) {
+    const existingName = String(snap.data().name || '').trim();
+    const nextName = preferredName?.trim() || user.displayName?.trim() || '';
+    if (nextName && nextName !== 'Customer' && (!existingName || existingName === 'Customer')) {
+      await updateDoc(userRef, {
+        name: nextName,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return;
+  }
 
   const fallbackEmail = user.email || maskFallbackEmail(user.uid);
   const displayName =
@@ -134,6 +145,9 @@ export async function placeWalletOrder(params: {
     const price = Number(productData.price ?? product.price);
     const currentBalance = Number(userData.balance ?? 0);
 
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error('This package has an invalid price. Please contact support.');
+    }
     if (currentBalance < price) {
       throw new Error('Insufficient wallet balance. Please Add Money first.');
     }
@@ -264,7 +278,11 @@ export async function placeEsewaQrOrderWithProof(params: {
     }
 
     const price = Number(productSnap.data().price ?? params.product.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error('This package has an invalid price. Please contact support.');
+    }
     const productName = String(productSnap.data().name ?? params.product.name);
+    const safeEmail = params.userEmail?.trim() || maskFallbackEmail(params.userId);
     const orderRef = doc(collection(firestore, 'orders'));
     const proofRef = doc(collection(firestore, 'payment_screenshots'));
 
@@ -293,7 +311,7 @@ export async function placeEsewaQrOrderWithProof(params: {
 
     tx.set(depositRef, {
       userId: params.userId,
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       amount: price,
       trxId: cleanTrx,
       method: 'eSewa QR',
@@ -311,7 +329,7 @@ export async function placeEsewaQrOrderWithProof(params: {
     tx.set(proofRef, {
       userId: params.userId,
       userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       ...(params.userPhone ? { userPhone: params.userPhone } : {}),
       orderId: orderRef.id,
       depositId: depositRef.id,
@@ -414,12 +432,13 @@ export async function attachOrderPaymentProof(params: {
       throw new Error('This Transaction ID has already been used.');
     }
 
+    const safeEmail = params.userEmail?.trim() || maskFallbackEmail(params.userId);
     const proofRef = doc(collection(firestore, 'payment_screenshots'));
 
     tx.set(proofRef, {
       userId: params.userId,
       userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       ...(params.userPhone ? { userPhone: params.userPhone } : {}),
       orderId: params.orderId,
       depositId: depositRef.id,
@@ -439,7 +458,7 @@ export async function attachOrderPaymentProof(params: {
 
     tx.set(depositRef, {
       userId: params.userId,
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       amount: Number(orderData.price || 0),
       trxId: cleanTrx,
       method: 'eSewa QR',
@@ -492,12 +511,13 @@ export async function submitDepositWithProof(params: {
       throw new Error('This Transaction ID has already been submitted.');
     }
 
+    const safeEmail = params.userEmail?.trim() || maskFallbackEmail(params.userId);
     const proofRef = doc(collection(firestore, 'payment_screenshots'));
 
     tx.set(proofRef, {
       userId: params.userId,
       userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       ...(params.userPhone ? { userPhone: params.userPhone } : {}),
       depositId: depositRef.id,
       amount,
@@ -513,7 +533,7 @@ export async function submitDepositWithProof(params: {
 
     tx.set(depositRef, {
       userId: params.userId,
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       amount,
       trxId: cleanTrx,
       method: params.method,
@@ -551,11 +571,12 @@ export async function attachDepositProof(params: {
       throw new Error('Screenshot already uploaded for this deposit.');
     }
 
+    const safeEmail = params.userEmail?.trim() || maskFallbackEmail(params.userId);
     const proofRef = doc(collection(firestore, 'payment_screenshots'));
     tx.set(proofRef, {
       userId: params.userId,
       userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       ...(params.userPhone ? { userPhone: params.userPhone } : {}),
       ...(dep.orderId ? { orderId: dep.orderId } : {}),
       depositId: params.depositId,
@@ -609,8 +630,8 @@ export async function submitIdInquiry(params: {
     gameName: params.listing.gameName,
     price: params.listing.price,
     userId: params.userId,
-    userName: params.userName,
-    userEmail: params.userEmail,
+    userName: params.userName || 'Customer',
+    userEmail: params.userEmail?.trim() || maskFallbackEmail(params.userId),
     contactInfo: params.contactInfo.trim(),
     requestType: params.requestType,
     message: params.message.trim(),
@@ -693,10 +714,19 @@ export async function adminSaveService(
   }
 ): Promise<string> {
   const firestore = requireDb();
+  const cleanName = data.name.trim();
+  if (!cleanName) {
+    throw new Error('Please enter a service name.');
+  }
+  const cleanImage = normalizeOptionalMediaUrl(data.image, 'Service image URL');
+  if (cleanImage.length > 740_000) {
+    throw new Error('Service image is too large. Please pick a smaller photo or upload to Drive.');
+  }
+
   if (data.id) {
     await updateDoc(doc(firestore, 'services', data.id), {
-      name: data.name.trim(),
-      image: data.image.trim(),
+      name: cleanName,
+      image: cleanImage,
       categoryId: data.categoryId,
       type: data.type,
       rules: data.rules,
@@ -705,8 +735,8 @@ export async function adminSaveService(
     return data.id;
   }
   const ref = await addDoc(collection(firestore, 'services'), {
-    name: data.name.trim(),
-    image: data.image.trim(),
+    name: cleanName,
+    image: cleanImage,
     categoryId: data.categoryId,
     type: data.type,
     rules: data.rules,
@@ -732,10 +762,25 @@ export async function adminSaveProduct(
   }
 ): Promise<string> {
   const firestore = requireDb();
+  if (!serviceId) {
+    throw new Error('Please select a service first.');
+  }
+  const cleanName = data.name.trim();
+  if (!cleanName) {
+    throw new Error('Please enter a package name.');
+  }
+  const parsedPrice = Number(data.price);
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
+    throw new Error('Package price must be at least NPR 1.');
+  }
+  const cleanStockCount =
+    data.stockCount !== undefined ? Math.max(0, Math.round(Number(data.stockCount))) : undefined;
   const payload = {
-    name: data.name.trim(),
-    price: Math.round(Number(data.price)),
-    ...(data.stockCount !== undefined ? { stockCount: Math.round(Number(data.stockCount)) } : {}),
+    name: cleanName,
+    price: Math.round(parsedPrice),
+    ...(cleanStockCount !== undefined && Number.isFinite(cleanStockCount)
+      ? { stockCount: cleanStockCount }
+      : {}),
     ...(data.trackStock !== undefined ? { trackStock: Boolean(data.trackStock) } : {}),
     updatedAt: serverTimestamp(),
   };
@@ -745,7 +790,7 @@ export async function adminSaveProduct(
   }
   const ref = await addDoc(collection(firestore, 'services', serviceId, 'products'), {
     ...payload,
-    stockCount: data.stockCount ?? 0,
+    stockCount: cleanStockCount ?? 0,
     createdAt: serverTimestamp(),
   });
   return ref.id;
@@ -768,17 +813,19 @@ export async function adminBulkAddStockCodes(
     .filter(Boolean);
   if (codes.length === 0) return 0;
 
-  const batch = writeBatch(firestore);
   const stockCol = collection(firestore, 'services', serviceId, 'products', productId, 'stock');
-  for (const code of codes) {
-    const ref = doc(stockCol);
-    batch.set(ref, {
-      code,
-      status: 'available',
-      addedAt: serverTimestamp(),
-    });
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < codes.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(firestore);
+    for (const code of codes.slice(i, i + CHUNK_SIZE)) {
+      batch.set(doc(stockCol), {
+        code,
+        status: 'available',
+        addedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
-  await batch.commit();
 
   // Sync stockCount on product doc
   const allSnap = await getDocs(query(stockCol, where('status', '==', 'available')));
@@ -807,9 +854,16 @@ export async function adminDeleteStockCode(
 
 export async function adminAddBanner(title: string, image: string): Promise<void> {
   const firestore = requireDb();
+  const cleanImage = normalizeOptionalMediaUrl(image, 'Banner image URL');
+  if (!cleanImage) {
+    throw new Error('Please attach a banner photo or paste an image URL.');
+  }
+  if (cleanImage.length > 740_000) {
+    throw new Error('Banner image is too large. Please pick a smaller photo or upload to Drive.');
+  }
   await addDoc(collection(firestore, 'banners'), {
     title: title.trim(),
-    image: image.trim(),
+    image: cleanImage,
     createdAt: serverTimestamp(),
   });
 }
@@ -825,10 +879,19 @@ export async function adminAddTutorial(
   thumbnail: string
 ): Promise<void> {
   const firestore = requireDb();
+  const cleanTitle = title.trim();
+  const cleanLink = link.trim();
+  if (!cleanTitle || !cleanLink) {
+    throw new Error('Please enter a tutorial title and video link.');
+  }
+  const cleanThumb = normalizeOptionalMediaUrl(thumbnail, 'Thumbnail URL');
+  if (cleanThumb.length > 740_000) {
+    throw new Error('Thumbnail image is too large.');
+  }
   await addDoc(collection(firestore, 'tutorials'), {
-    title: title.trim(),
-    link: link.trim(),
-    thumbnail: thumbnail.trim(),
+    title: cleanTitle,
+    link: cleanLink,
+    thumbnail: cleanThumb,
     createdAt: serverTimestamp(),
   });
 }
@@ -845,12 +908,15 @@ export async function adminAddUnpinCodes(rawLines: string): Promise<number> {
     .map((l) => l.trim())
     .filter(Boolean);
   if (codes.length === 0) return 0;
-  const batch = writeBatch(firestore);
   const col = collection(firestore, 'unpin_codes');
-  for (const code of codes) {
-    batch.set(doc(col), { code, addedAt: serverTimestamp() });
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < codes.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(firestore);
+    for (const code of codes.slice(i, i + CHUNK_SIZE)) {
+      batch.set(doc(col), { code, addedAt: serverTimestamp() });
+    }
+    await batch.commit();
   }
-  await batch.commit();
   return codes.length;
 }
 
@@ -863,16 +929,34 @@ export async function adminSaveGameIdListing(
   data: Omit<GameIdListing, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
 ): Promise<void> {
   const firestore = requireDb();
+  const cleanTitle = data.title.trim();
+  const cleanGameName = data.gameName.trim();
+  if (!cleanTitle || !cleanGameName) {
+    throw new Error('Please enter a listing title and game name.');
+  }
+  const parsedPrice = Number(data.price);
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
+    throw new Error('Listing price must be at least NPR 1.');
+  }
+  const cleanImages = data.imageUrls
+    .map((u) => normalizeOptionalMediaUrl(u, 'Photo URL'))
+    .filter(Boolean);
+  const totalImageChars = cleanImages.reduce((sum, u) => sum + u.length, 0);
+  if (totalImageChars > 740_000) {
+    throw new Error(
+      'Combined embedded photos exceed Firestore size limit. Remove a photo or use Google Drive links.'
+    );
+  }
   const payload = {
-    title: data.title.trim(),
-    gameName: data.gameName.trim(),
-    price: Math.round(Number(data.price)),
+    title: cleanTitle,
+    gameName: cleanGameName,
+    price: Math.round(parsedPrice),
     rank: data.rank.trim(),
     level: data.level.trim(),
     description: data.description.trim(),
     specifications: data.specifications.trim(),
-    imageUrls: data.imageUrls.filter(Boolean),
-    videoUrls: data.videoUrls.filter(Boolean),
+    imageUrls: cleanImages,
+    videoUrls: data.videoUrls.map((v) => v.trim()).filter(Boolean),
     status: data.status,
     updatedAt: serverTimestamp(),
   };
@@ -954,30 +1038,32 @@ export async function adminApprovePayment(params: {
   let resolvedDepositId = params.depositId || null;
   let resolvedScreenshotId = params.screenshotId || null;
 
-  if (!resolvedDepositId && resolvedScreenshotId) {
+  let linkedOrderId: string | null = null;
+  let fetchedProofData: Record<string, unknown> | null = null;
+  let fetchedDepositData: Record<string, unknown> | null = null;
+
+  if (resolvedScreenshotId) {
     const pSnap = await getDoc(doc(firestore, 'payment_screenshots', resolvedScreenshotId));
     if (pSnap.exists()) {
-      resolvedDepositId = pSnap.data().depositId || null;
+      fetchedProofData = pSnap.data();
+      if (!resolvedDepositId && fetchedProofData.depositId) {
+        resolvedDepositId = String(fetchedProofData.depositId);
+      }
+      if (fetchedProofData.orderId) {
+        linkedOrderId = String(fetchedProofData.orderId);
+      }
     }
   }
-  if (!resolvedScreenshotId && resolvedDepositId) {
-    const dSnap = await getDoc(doc(firestore, 'deposits', resolvedDepositId));
-    if (dSnap.exists()) {
-      resolvedScreenshotId = dSnap.data().screenshotId || null;
-    }
-  }
-
-  let linkedOrderId: string | null = null;
   if (resolvedDepositId) {
     const dSnap = await getDoc(doc(firestore, 'deposits', resolvedDepositId));
     if (dSnap.exists()) {
-      linkedOrderId = dSnap.data().orderId || null;
-    }
-  }
-  if (!linkedOrderId && resolvedScreenshotId) {
-    const pSnap = await getDoc(doc(firestore, 'payment_screenshots', resolvedScreenshotId));
-    if (pSnap.exists()) {
-      linkedOrderId = pSnap.data().orderId || null;
+      fetchedDepositData = dSnap.data();
+      if (!resolvedScreenshotId && fetchedDepositData.screenshotId) {
+        resolvedScreenshotId = String(fetchedDepositData.screenshotId);
+      }
+      if (!linkedOrderId && fetchedDepositData.orderId) {
+        linkedOrderId = String(fetchedDepositData.orderId);
+      }
     }
   }
 
@@ -1032,6 +1118,9 @@ export async function adminApprovePayment(params: {
     const amount = Number(
       depositSnap?.data()?.amount ?? proofSnap?.data()?.amount ?? orderSnap?.data()?.price ?? 0
     );
+    if (!linkedOrderId && (!Number.isFinite(amount) || amount <= 0)) {
+      throw new Error('Invalid deposit amount.');
+    }
     const targetUserId = String(
       depositSnap?.data()?.userId ?? proofSnap?.data()?.userId ?? orderSnap?.data()?.userId ?? ''
     );
@@ -1161,6 +1250,22 @@ export async function adminRejectPayment(params: {
     const depositSnap = depositRef ? await tx.get(depositRef) : null;
     const proofSnap = proofRef ? await tx.get(proofRef) : null;
 
+    if (
+      (depositSnap?.exists() && depositSnap.data().status === 'approved') ||
+      (proofSnap?.exists() && proofSnap.data().status === 'approved')
+    ) {
+      throw new Error('This payment has already been approved and cannot be rejected.');
+    }
+    if (
+      (depositSnap?.exists() && depositSnap.data().status === 'rejected') ||
+      (proofSnap?.exists() && proofSnap.data().status === 'rejected')
+    ) {
+      throw new Error('This payment has already been rejected.');
+    }
+    if (!depositSnap?.exists() && !proofSnap?.exists()) {
+      throw new Error('Payment record not found.');
+    }
+
     const linkedOrderId =
       depositSnap?.data()?.orderId ?? proofSnap?.data()?.orderId ?? null;
     const orderRef = linkedOrderId ? doc(firestore, 'orders', String(linkedOrderId)) : null;
@@ -1193,7 +1298,11 @@ export async function adminRejectPayment(params: {
 
 export async function adminUpdateUserBalance(userId: string, newBalance: number): Promise<void> {
   const firestore = requireDb();
-  const cleanBalance = Math.max(0, Math.round(Number(newBalance)));
+  const parsed = Number(newBalance);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error('Please enter a valid non-negative balance.');
+  }
+  const cleanBalance = Math.round(parsed);
   await updateDoc(doc(firestore, 'users', userId), {
     balance: cleanBalance,
     updatedAt: serverTimestamp(),
@@ -1445,6 +1554,8 @@ export async function submitCustomerIdSellRequest(params: {
   const cleanDescription = params.description.trim();
   const shotsToUpload = params.idScreenshots.slice(0, 5);
 
+  const safeEmail = params.userEmail?.trim() || maskFallbackEmail(params.userId);
+
   // Attempt 1: Dedicated id_sell_requests + media subcollection
   try {
     const reqRef = doc(collection(firestore, 'id_sell_requests'));
@@ -1454,7 +1565,7 @@ export async function submitCustomerIdSellRequest(params: {
     batch.set(reqRef, {
       userId: params.userId,
       userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
+      userEmail: safeEmail,
       contactInfo: cleanContact,
       gameName: cleanGameName,
       title: cleanTitle,
@@ -1548,25 +1659,34 @@ export async function submitCustomerIdSellRequest(params: {
   // Upload attachments first so an interrupted upload doesn't leave an orphan submission doc
   for (let i = 0; i < mediaPayloads.length; i++) {
     const item = mediaPayloads[i];
-    await addDoc(collection(firestore, 'payment_screenshots'), {
-      userId: params.userId,
-      userName: params.userName || 'Customer',
-      userEmail: params.userEmail,
-      orderId: inquiryRef.id,
-      depositId: inquiryRef.id,
-      gameName: cleanGameName,
-      productName: item.kind,
-      playerId: cleanTitle,
-      amount: asking,
-      method: 'eSewa QR',
-      trxId: `${ID_SELL_TRX_PREFIX}${inquiryRef.id.slice(0, 10)}_${i}`,
-      mimeType: item.mimeType,
-      sizeBytes: item.sizeBytes,
-      screenshotBlob: item.bytes,
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await addDoc(collection(firestore, 'payment_screenshots'), {
+        userId: params.userId,
+        userName: params.userName || 'Customer',
+        userEmail: safeEmail,
+        orderId: inquiryRef.id,
+        depositId: inquiryRef.id,
+        gameName: cleanGameName,
+        productName: item.kind,
+        playerId: cleanTitle,
+        amount: asking,
+        method: 'eSewa QR',
+        trxId: `${ID_SELL_TRX_PREFIX}${inquiryRef.id.slice(0, 10)}_${i}`,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+        screenshotBlob: item.bytes,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (item.kind === 'id_video' && isPermissionDeniedError(err)) {
+        throw new Error(
+          'Direct video clip upload is not permitted right now. Please remove the clip and paste a Google Drive or YouTube video link instead.'
+        );
+      }
+      throw err;
+    }
   }
 
   const fallbackMeta: FallbackIdSellMeta = {
@@ -1592,7 +1712,7 @@ export async function submitCustomerIdSellRequest(params: {
     price: asking,
     userId: params.userId,
     userName: params.userName || 'Customer',
-    userEmail: params.userEmail,
+    userEmail: safeEmail,
     contactInfo: cleanContact,
     requestType: 'inquiry',
     message: encodeFallbackMessage(fallbackMeta),
@@ -1686,36 +1806,46 @@ export async function adminReviewIdSellRequest(params: {
   const cleanAdminNote = params.adminNote.trim().slice(0, 400) || null;
 
   if (isFallback && parsedFallback) {
-    const rawMsg = String(sub.message || '');
-    const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
-    let replies: EmbeddedAdminReply[] = [];
-    if (existingRepliesJson) {
-      try {
-        replies = JSON.parse(existingRepliesJson) as EmbeddedAdminReply[];
-      } catch {
-        replies = [];
+    const inquiryRef = doc(firestore, 'id_inquiries', params.requestId);
+    const snapshotFallback = parsedFallback;
+    await runTransaction(firestore, async (tx) => {
+      const latestSnap = await tx.get(inquiryRef);
+      if (!latestSnap.exists()) {
+        throw new Error('ID sell submission not found.');
       }
-    }
-    const updatedMeta: FallbackIdSellMeta = {
-      v: 1,
-      askingPrice: parsedFallback.askingPrice,
-      lastPrice: parsedFallback.lastPrice,
-      rank: parsedFallback.rank,
-      level: parsedFallback.level,
-      gmailBound: parsedFallback.gmailBound,
-      gmailBindNote: parsedFallback.gmailBindNote,
-      description: parsedFallback.description,
-      videoUrl: parsedFallback.videoUrl,
-      hasVideoClip: parsedFallback.hasVideoClip,
-      screenshotCount: parsedFallback.screenshotCount,
-      adminNote: cleanAdminNote,
-      publishedListingId,
-    };
+      const rawMsg = String(latestSnap.data().message || '');
+      const latestParsed = parseFallbackIdSellInquiry(latestSnap.id, latestSnap.data()) || snapshotFallback;
+      const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
+      let replies: EmbeddedAdminReply[] = [];
+      if (existingRepliesJson) {
+        try {
+          const arr = JSON.parse(existingRepliesJson);
+          if (Array.isArray(arr)) replies = arr as EmbeddedAdminReply[];
+        } catch {
+          replies = [];
+        }
+      }
+      const updatedMeta: FallbackIdSellMeta = {
+        v: 1,
+        askingPrice: latestParsed.askingPrice,
+        lastPrice: latestParsed.lastPrice,
+        rank: latestParsed.rank,
+        level: latestParsed.level,
+        gmailBound: latestParsed.gmailBound,
+        gmailBindNote: latestParsed.gmailBindNote,
+        description: latestParsed.description,
+        videoUrl: latestParsed.videoUrl,
+        hasVideoClip: latestParsed.hasVideoClip,
+        screenshotCount: latestParsed.screenshotCount,
+        adminNote: cleanAdminNote,
+        publishedListingId: latestParsed.publishedListingId || publishedListingId,
+      };
 
-    await updateDoc(doc(firestore, 'id_inquiries', params.requestId), {
-      status: params.decision === 'approved' ? 'completed' : 'rejected',
-      message: encodeFallbackMessage(updatedMeta, replies),
-      updatedAt: serverTimestamp(),
+      tx.update(inquiryRef, {
+        status: params.decision === 'approved' ? 'completed' : 'rejected',
+        message: encodeFallbackMessage(updatedMeta, replies),
+        updatedAt: serverTimestamp(),
+      });
     });
   } else {
     await updateDoc(doc(firestore, 'id_sell_requests', params.requestId), {
@@ -1792,48 +1922,74 @@ export async function sendThreadMessage(params: {
     }
   }
 
-  // Attempt 3: Embed reply directly into parent id_inquiries doc if permitted
+  // Attempt 3: Embed reply directly into parent id_inquiries doc atomically if permitted
   const parentRef = doc(firestore, 'id_inquiries', params.parentId);
-  const parentSnap = await getDoc(parentRef);
-  if (!parentSnap.exists()) {
-    throw new Error('Chat thread document not found.');
-  }
-  const rawMsg = String(parentSnap.data().message || '');
-  const parsedSub = parseFallbackIdSellInquiry(parentSnap.id, parentSnap.data());
-  const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
-  let replies: EmbeddedAdminReply[] = [];
-  if (existingRepliesJson) {
-    try {
-      const arr = JSON.parse(existingRepliesJson);
-      if (Array.isArray(arr)) replies = arr as EmbeddedAdminReply[];
-    } catch {
-      replies = [];
+  await runTransaction(firestore, async (tx) => {
+    const parentSnap = await tx.get(parentRef);
+    if (!parentSnap.exists()) {
+      throw new Error('Chat thread document not found.');
     }
-  }
-  replies.push({
-    id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    senderId: params.senderId,
-    senderName: senderLabel,
-    senderRole: params.senderRole,
-    text: cleanText.slice(0, 1000),
-    createdAtMs: Date.now(),
-  });
+    const rawMsg = String(parentSnap.data().message || '');
+    const parsedSub = parseFallbackIdSellInquiry(parentSnap.id, parentSnap.data());
+    const existingRepliesJson = extractBlock(rawMsg, REPLIES_OPEN, REPLIES_CLOSE);
+    let replies: EmbeddedAdminReply[] = [];
+    if (existingRepliesJson) {
+      try {
+        const arr = JSON.parse(existingRepliesJson);
+        if (Array.isArray(arr)) replies = arr as EmbeddedAdminReply[];
+      } catch {
+        replies = [];
+      }
+    }
+    replies.push({
+      id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      senderId: params.senderId,
+      senderName: senderLabel,
+      senderRole: params.senderRole,
+      text: cleanText.slice(0, 1000),
+      createdAtMs: Date.now(),
+    });
 
-  if (parsedSub) {
-    const metaJson = extractBlock(rawMsg, META_OPEN, META_CLOSE);
-    const meta = metaJson ? (JSON.parse(metaJson) as FallbackIdSellMeta) : ({ v: 1 } as FallbackIdSellMeta);
-    await updateDoc(parentRef, {
-      message: encodeFallbackMessage(meta, replies),
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    const cleanOriginal = rawMsg
-      .replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '')
-      .trim();
-    await updateDoc(parentRef, {
-      message: `${cleanOriginal}\n${REPLIES_OPEN}${JSON.stringify(replies)}${REPLIES_CLOSE}`.trim(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+    if (parsedSub) {
+      const metaJson = extractBlock(rawMsg, META_OPEN, META_CLOSE);
+      let meta: FallbackIdSellMeta = {
+        v: 1,
+        askingPrice: parsedSub.askingPrice,
+        lastPrice: parsedSub.lastPrice,
+        rank: parsedSub.rank,
+        level: parsedSub.level,
+        gmailBound: parsedSub.gmailBound,
+        gmailBindNote: parsedSub.gmailBindNote,
+        description: parsedSub.description,
+        videoUrl: parsedSub.videoUrl,
+        hasVideoClip: parsedSub.hasVideoClip,
+        screenshotCount: parsedSub.screenshotCount,
+        adminNote: parsedSub.adminNote ?? null,
+        publishedListingId: parsedSub.publishedListingId ?? null,
+      };
+      if (metaJson) {
+        try {
+          const parsedMeta = JSON.parse(metaJson) as Partial<FallbackIdSellMeta>;
+          if (parsedMeta && typeof parsedMeta === 'object') {
+            meta = { ...meta, ...parsedMeta, v: 1 };
+          }
+        } catch {
+          // Keep reconstructed metadata from parsedSub
+        }
+      }
+      tx.update(parentRef, {
+        message: encodeFallbackMessage(meta, replies),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const cleanOriginal = rawMsg
+        .replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '')
+        .trim();
+      tx.update(parentRef, {
+        message: `${cleanOriginal}\n${REPLIES_OPEN}${JSON.stringify(replies)}${REPLIES_CLOSE}`.trim(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
 }
 
