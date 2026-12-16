@@ -40,13 +40,13 @@ export function ToastStack({
   if (toasts.length === 0) return null;
   return (
     <div
-      className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[90] flex flex-col gap-2 pointer-events-none"
+      className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:w-full sm:max-w-md z-[90] flex flex-col gap-2 pointer-events-none"
       aria-live="polite"
     >
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-start justify-between gap-3 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium transition-all ${
+          className={`pointer-events-auto flex items-start justify-between gap-3 px-4 py-3 rounded-xl border shadow-lg text-xs sm:text-sm font-medium transition-all ${
             t.type === 'success'
               ? 'bg-emerald-950/95 border-emerald-700 text-emerald-50'
               : t.type === 'error'
@@ -54,7 +54,7 @@ export function ToastStack({
                 : 'bg-slate-900/95 border-slate-700 text-slate-50'
           }`}
         >
-          <span className="leading-snug">{t.text}</span>
+          <span className="leading-snug break-words min-w-0">{t.text}</span>
           <button
             type="button"
             onClick={() => onDismiss(t.id)}

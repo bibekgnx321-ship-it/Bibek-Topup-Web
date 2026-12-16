@@ -67,10 +67,11 @@ function stripEmbeddedReplies(raw: string): string {
   return raw.replace(/\n?\[ADMIN_REPLIES\][\s\S]*?\[\/ADMIN_REPLIES\]/g, '').trim();
 }
 
-function tsMillis(ts: { toMillis?: () => number } | null | undefined): number {
+function tsMillis(ts: { toMillis?: () => number } | number | null | undefined): number {
   if (ts === null) return Number.MAX_SAFE_INTEGER;
   if (ts === undefined) return 0;
-  if (typeof ts.toMillis === 'function') {
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object' && typeof ts.toMillis === 'function') {
     const ms = ts.toMillis();
     if (Number.isFinite(ms)) return ms;
   }
@@ -483,7 +484,8 @@ export function useServiceProducts(serviceId: string | null | undefined) {
           price: Number(d.data().price ?? 0),
           stockCount:
             d.data().stockCount !== undefined ? Number(d.data().stockCount) : undefined,
-          trackStock: Boolean(d.data().trackStock),
+          trackStock:
+            d.data().trackStock !== undefined ? Boolean(d.data().trackStock) : undefined,
           createdAt: d.data().createdAt,
           updatedAt: d.data().updatedAt,
         }));

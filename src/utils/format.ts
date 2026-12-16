@@ -5,10 +5,15 @@ export function formatNpr(amount: number | undefined | null): string {
   return `NPR ${num.toLocaleString('en-NP')}`;
 }
 
-export function formatTimestamp(ts?: Timestamp | null): string {
-  if (!ts) return 'Just now';
+export function formatTimestamp(ts?: Timestamp | number | null): string {
+  if (ts === null || ts === undefined) return 'Just now';
   try {
-    const date = typeof ts.toDate === 'function' ? ts.toDate() : new Date();
+    const date =
+      typeof ts === 'number' && Number.isFinite(ts)
+        ? new Date(ts)
+        : typeof ts === 'object' && typeof ts.toDate === 'function'
+          ? ts.toDate()
+          : new Date();
     return new Intl.DateTimeFormat('en-US', {
       month: 'short',
       day: 'numeric',

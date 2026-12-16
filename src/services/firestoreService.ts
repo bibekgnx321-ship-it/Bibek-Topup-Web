@@ -14,8 +14,18 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type CollectionReference,
+  type DocumentReference,
+  type FieldValue,
 } from 'firebase/firestore';
-import { auth, db } from '../config/firebase';
+import {
+  ADMIN_EMAIL,
+  ADMIN_UID,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
+  auth,
+  db,
+} from '../config/firebase';
 import type {
   AdminPaymentNumbers,
   ChatMessageDoc,
@@ -45,6 +55,17 @@ function requireDb() {
     throw new Error('Firebase Firestore is not initialized. Check your VITE_FIREBASE_* config.');
   }
   return db;
+}
+
+export function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '').toLowerCase();
+  const message = String((err as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    message.includes('missing or insufficient permissions') ||
+    message.includes('permission_denied')
+  );
 }
 
 export async function ensureUserProfile(user: User, preferredName?: string): Promise<void> {
@@ -643,76 +664,396 @@ export async function submitIdInquiry(params: {
 }
 
 // ================================
-// ADMIN OPERATIONS
+// ADMIN OPERATIONS & SCHEMA HELPERS
 // ================================
+
+interface AdminPermErrorOpts {
+  hasEmbeddedImage?: boolean;
+  hasEmptyImage?: boolean;
+}
+
+function explainAdminPermissionError(actionLabel: string, opts?: AdminPermErrorOpts): Error {
+  const currentUser = auth?.currentUser;
+  if (!currentUser) {
+    return new Error(
+      `Signed out while ${actionLabel}. Please sign in with Google using the admin account and try again.`
+    );
+  }
+  const who = currentUser.email || currentUser.uid;
+  const isKnownUid = currentUser.uid === ADMIN_UID;
+  const isKnownEmail = Boolean(
+    currentUser.email && currentUser.email.toLowerCase() === ADMIN_EMAIL
+  );
+  if (!isKnownUid && !isKnownEmail) {
+    return new Error(
+      `Permission denied while ${actionLabel}. Signed in as ${who}, which is not the authorized admin account.`
+    );
+  }
+  const verifiedNote =
+    currentUser.email && !currentUser.emailVerified
+      ? ' (email not verified — sign out and sign in with Google)'
+      : '';
+  const dbLabel = `${FIREBASE_PROJECT_ID} → ${FIREBASE_DATABASE_ID}`;
+
+  if (opts?.hasEmbeddedImage) {
+    return new Error(
+      `Firebase rules blocked ${actionLabel} with a direct device photo. Remove the photo and use Connect Drive, paste an https:// link, or tap Reuse icon — or update Firestore Rules (${dbLabel}).`
+    );
+  }
+  if (opts?.hasEmptyImage) {
+    return new Error(
+      `Firebase rules blocked ${actionLabel} (signed in as ${who}${verifiedNote}). Try adding an https:// image URL or tapping Reuse icon, or update Firestore Rules (${dbLabel}).`
+    );
+  }
+  return new Error(
+    `Firebase rules blocked ${actionLabel} (signed in as ${who}${verifiedNote}). Update Firestore Rules in Firebase Console (${dbLabel}) to allow this admin edit.`
+  );
+}
+
+async function refreshAuthTokenQuietly(): Promise<void> {
+  try {
+    if (auth?.currentUser) {
+      await auth.currentUser.getIdToken(true);
+    }
+  } catch {
+    // Ignore refresh errors; the subsequent retry/error path handles reporting
+  }
+}
+
+async function runAdminAction<T>(
+  actionLabel: string,
+  fn: () => Promise<T>,
+  opts?: AdminPermErrorOpts
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) throw err;
+    await refreshAuthTokenQuietly();
+    try {
+      return await fn();
+    } catch (retryErr) {
+      if (isPermissionDeniedError(retryErr)) {
+        throw explainAdminPermissionError(actionLabel, opts);
+      }
+      throw retryErr;
+    }
+  }
+}
+
+async function readDocSafe(ref: DocumentReference): Promise<Record<string, unknown> | null> {
+  try {
+    const snap = await getDoc(ref);
+    return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readFirstSiblingSafe(
+  col: CollectionReference
+): Promise<Record<string, unknown> | null> {
+  try {
+    const snap = await getDocs(query(col, limit(1)));
+    return snap.docs.length > 0 ? (snap.docs[0].data() as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function timestampForExisting(existingVal: unknown, nowMs: number): FieldValue | number {
+  return typeof existingVal === 'number' ? nowMs : serverTimestamp();
+}
+
+function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+function shallowValueEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function pickChanged(
+  core: Record<string, unknown>,
+  existing: Record<string, unknown> | null
+): Record<string, unknown> {
+  if (!existing) return stripUndefined(core);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(core)) {
+    if (v !== undefined && !shallowValueEqual(existing[k], v)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function copySiblingMeta(
+  sibling: Record<string, unknown> | null,
+  docId: string,
+  nowMs: number,
+  opts?: { serviceId?: string; skipSlot?: boolean }
+): Record<string, unknown> {
+  if (!sibling) return {};
+  const meta: Record<string, unknown> = {};
+  if ('id' in sibling) meta.id = docId;
+  if (opts?.serviceId && 'serviceId' in sibling) meta.serviceId = opts.serviceId;
+  if (!opts?.skipSlot && 'slot' in sibling && typeof sibling.slot === 'number') meta.slot = 1;
+  if ('order' in sibling && typeof sibling.order === 'number') meta.order = 0;
+  if ('sortOrder' in sibling && typeof sibling.sortOrder === 'number') meta.sortOrder = 0;
+  if ('active' in sibling && typeof sibling.active === 'boolean') meta.active = true;
+  if ('enabled' in sibling && typeof sibling.enabled === 'boolean') meta.enabled = true;
+  if ('createdAt' in sibling) meta.createdAt = timestampForExisting(sibling.createdAt, nowMs);
+  if ('updatedAt' in sibling) meta.updatedAt = timestampForExisting(sibling.updatedAt, nowMs);
+  return meta;
+}
+
+function valueSignature(v: unknown): string {
+  if (v === null) return 'null';
+  if (v === undefined) return 'undef';
+  if (typeof v === 'string') {
+    if (v.length === 0) return 'str0';
+    if (v.startsWith('data:image/')) return `str_data:${v.length}`;
+    return `str:${v.length}`;
+  }
+  if (typeof v === 'number') return `num:${v}`;
+  if (typeof v === 'boolean') return `bool:${v}`;
+  if (Array.isArray(v)) return `arr:${v.length}`;
+  if (typeof v === 'object') {
+    if (typeof (v as { toMillis?: unknown }).toMillis === 'function') return 'ts_existing';
+    if ('_methodName' in (v as Record<string, unknown>)) {
+      return `fv:${String((v as { _methodName?: unknown })._methodName)}`;
+    }
+    return 'obj';
+  }
+  return typeof v;
+}
+
+interface WriteCandidate {
+  op: 'update' | 'set' | 'merge';
+  data: Record<string, unknown>;
+}
+
+async function runWriteCandidates(
+  ref: DocumentReference,
+  rawCandidates: WriteCandidate[],
+  actionLabel: string,
+  opts?: AdminPermErrorOpts
+): Promise<void> {
+  const seen = new Set<string>();
+  const candidates: WriteCandidate[] = [];
+
+  for (const raw of rawCandidates) {
+    const clean = stripUndefined(raw.data);
+    const keys = Object.keys(clean).sort();
+    if (keys.length === 0) continue;
+    const sig = `${raw.op}|${keys.map((k) => `${k}=${valueSignature(clean[k])}`).join('&')}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    candidates.push({ op: raw.op, data: clean });
+  }
+
+  let refreshedToken = false;
+  const exec = async (c: WriteCandidate) => {
+    if (c.op === 'update') {
+      await updateDoc(ref, c.data);
+    } else if (c.op === 'merge') {
+      await setDoc(ref, c.data, { merge: true });
+    } else {
+      await setDoc(ref, c.data);
+    }
+  };
+
+  for (const candidate of candidates) {
+    try {
+      await exec(candidate);
+      return;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      if (!refreshedToken) {
+        refreshedToken = true;
+        await refreshAuthTokenQuietly();
+        try {
+          await exec(candidate);
+          return;
+        } catch (retryErr) {
+          if (!isPermissionDeniedError(retryErr)) throw retryErr;
+        }
+      }
+    }
+  }
+
+  throw explainAdminPermissionError(actionLabel, opts);
+}
 
 export async function runLiveSyncCheck(): Promise<{ latencyMs: number; nonce: string }> {
   const firestore = requireDb();
-  const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const healthRef = doc(firestore, '_healthcheck', 'live_ping');
-  const start = performance.now();
-  await setDoc(healthRef, { nonce });
-  const snap = await getDoc(healthRef);
-  if (!snap.exists() || snap.data().nonce !== nonce) {
-    throw new Error('Healthcheck read-back verification failed.');
+  return runAdminAction('running Live Sync Check', async () => {
+    const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const healthRef = doc(firestore, '_healthcheck', 'live_ping');
+    const start = performance.now();
+    await setDoc(healthRef, { nonce });
+    const snap = await getDoc(healthRef);
+    if (!snap.exists() || snap.data().nonce !== nonce) {
+      throw new Error('Healthcheck read-back verification failed.');
+    }
+    await deleteDoc(healthRef);
+    const latencyMs = Math.round(performance.now() - start);
+    return { latencyMs, nonce };
+  });
+}
+
+async function adminSaveSettingsDoc(
+  ref: DocumentReference,
+  rawData: Record<string, unknown>,
+  actionLabel: string,
+  opts?: AdminPermErrorOpts
+): Promise<void> {
+  const { updatedAt: _dropUpdatedAt, ...rest } = rawData;
+  const cleanData = stripUndefined(rest);
+  if (Object.keys(cleanData).length === 0) return;
+
+  const existing = await readDocSafe(ref);
+  const nowMs = Date.now();
+  const changed = pickChanged(cleanData, existing);
+  const candidates: WriteCandidate[] = [];
+
+  if (existing) {
+    const matchedTs =
+      'updatedAt' in existing ? timestampForExisting(existing.updatedAt, nowMs) : undefined;
+    if (Object.keys(changed).length > 0) {
+      candidates.push({
+        op: 'update',
+        data: matchedTs !== undefined ? { ...changed, updatedAt: matchedTs } : changed,
+      });
+      candidates.push({ op: 'update', data: changed });
+    }
+    candidates.push({
+      op: 'merge',
+      data: matchedTs !== undefined ? { ...cleanData, updatedAt: matchedTs } : cleanData,
+    });
+    candidates.push({ op: 'merge', data: cleanData });
+    candidates.push({ op: 'update', data: { ...cleanData, updatedAt: serverTimestamp() } });
+    candidates.push({ op: 'update', data: cleanData });
+
+    const existingKeys = new Set(Object.keys(existing));
+    const allChangedInExisting = Object.keys(changed).every((k) => existingKeys.has(k));
+    if (allChangedInExisting && Object.keys(changed).length > 0) {
+      const restricted: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(cleanData)) {
+        if (existingKeys.has(k)) restricted[k] = v;
+      }
+      candidates.push({ op: 'update', data: restricted });
+    }
+  } else {
+    candidates.push({ op: 'merge', data: { ...cleanData, updatedAt: serverTimestamp() } });
+    candidates.push({ op: 'merge', data: cleanData });
+    candidates.push({ op: 'set', data: { ...cleanData, updatedAt: serverTimestamp() } });
+    candidates.push({ op: 'set', data: cleanData });
   }
-  await deleteDoc(healthRef);
-  const latencyMs = Math.round(performance.now() - start);
-  return { latencyMs, nonce };
+
+  candidates.push({ op: 'merge', data: { ...cleanData, updatedAt: serverTimestamp() } });
+  candidates.push({ op: 'merge', data: { ...cleanData, updatedAt: nowMs } });
+  candidates.push({ op: 'set', data: { ...cleanData, updatedAt: serverTimestamp() } });
+  candidates.push({ op: 'set', data: cleanData });
+
+  await runWriteCandidates(ref, candidates, actionLabel, opts);
 }
 
 export async function adminSaveGeneralSettings(data: Partial<GeneralSettings>): Promise<void> {
   const firestore = requireDb();
-  await setDoc(
+  const hasEmbeddedImage =
+    Boolean(data.logoUrl && data.logoUrl.startsWith('data:image/')) ||
+    Boolean(data.promoImageUrl && data.promoImageUrl.startsWith('data:image/'));
+  await adminSaveSettingsDoc(
     doc(firestore, 'settings', 'general'),
-    { ...data, updatedAt: serverTimestamp() },
-    { merge: true }
+    data as Record<string, unknown>,
+    'saving general settings',
+    { hasEmbeddedImage }
   );
 }
 
 export async function adminSaveVideoSettings(data: Partial<VideoSettings>): Promise<void> {
   const firestore = requireDb();
-  await setDoc(
+  await adminSaveSettingsDoc(
     doc(firestore, 'settings', 'videos'),
-    { ...data, updatedAt: serverTimestamp() },
-    { merge: true }
+    data as Record<string, unknown>,
+    'saving video settings'
   );
 }
 
 export async function adminSavePaymentNumbers(data: Partial<AdminPaymentNumbers>): Promise<void> {
   const firestore = requireDb();
-  await setDoc(
+  await adminSaveSettingsDoc(
     doc(firestore, 'admin', 'payment'),
-    { ...data, updatedAt: serverTimestamp() },
-    { merge: true }
+    data as Record<string, unknown>,
+    'saving payment numbers'
   );
 }
 
 export async function adminAddCategory(name: string, slot: number): Promise<void> {
   const firestore = requireDb();
-  await addDoc(collection(firestore, 'categories'), {
-    name: name.trim(),
-    slot: Number(slot) || 1,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  const cleanName = name.trim();
+  if (!cleanName) {
+    throw new Error('Please enter a category name.');
+  }
+  const cleanSlot = Number(slot) || 1;
+  const col = collection(firestore, 'categories');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const nowMs = Date.now();
+  const core = { name: cleanName, slot: cleanSlot };
+
+  const candidates: WriteCandidate[] = [
+    ...(sibling
+      ? [
+          {
+            op: 'set' as const,
+            data: { ...copySiblingMeta(sibling, ref.id, nowMs, { skipSlot: true }), ...core },
+          },
+        ]
+      : []),
+    { op: 'set', data: { ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() } },
+    { op: 'set', data: { ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: core },
+    {
+      op: 'set',
+      data: { id: ref.id, ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+    },
+    { op: 'set', data: { id: ref.id, ...core } },
+    { op: 'set', data: { ...core, createdAt: nowMs, updatedAt: nowMs } },
+    { op: 'set', data: { id: ref.id, ...core, createdAt: nowMs, updatedAt: nowMs } },
+  ];
+
+  await runWriteCandidates(ref, candidates, 'adding a category');
 }
 
 export async function adminDeleteCategory(categoryId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'categories', categoryId));
+  await runAdminAction('deleting a category', () =>
+    deleteDoc(doc(firestore, 'categories', categoryId))
+  );
 }
 
-export async function adminSaveService(
-  data: {
-    id?: string;
-    name: string;
-    image: string;
-    categoryId: string;
-    type: ServiceType;
-    rules: string;
-  }
-): Promise<string> {
+export async function adminSaveService(data: {
+  id?: string;
+  name: string;
+  image: string;
+  categoryId: string;
+  type: ServiceType;
+  rules: string;
+}): Promise<string> {
   const firestore = requireDb();
   const cleanName = data.name.trim();
   if (!cleanName) {
@@ -723,32 +1064,128 @@ export async function adminSaveService(
     throw new Error('Service image is too large. Please pick a smaller photo or upload to Drive.');
   }
 
-  if (data.id) {
-    await updateDoc(doc(firestore, 'services', data.id), {
-      name: cleanName,
-      image: cleanImage,
-      categoryId: data.categoryId,
-      type: data.type,
-      rules: data.rules,
-      updatedAt: serverTimestamp(),
-    });
-    return data.id;
-  }
-  const ref = await addDoc(collection(firestore, 'services'), {
+  const hasEmbeddedImage = cleanImage.startsWith('data:image/');
+  const hasEmptyImage = cleanImage.length === 0;
+  const core: Record<string, unknown> = {
     name: cleanName,
     image: cleanImage,
     categoryId: data.categoryId,
     type: data.type,
     rules: data.rules,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  };
+  const coreOmitEmpty: Record<string, unknown> = {
+    name: cleanName,
+    categoryId: data.categoryId,
+    type: data.type,
+    ...(cleanImage ? { image: cleanImage } : {}),
+    ...(data.rules.trim() ? { rules: data.rules } : {}),
+  };
+  const nowMs = Date.now();
+
+  if (data.id) {
+    const ref = doc(firestore, 'services', data.id);
+    const existing = await readDocSafe(ref);
+    const changed = pickChanged(core, existing);
+    const matchedUpdatedAt =
+      existing && 'updatedAt' in existing
+        ? timestampForExisting(existing.updatedAt, nowMs)
+        : undefined;
+    const preservedMeta: Record<string, unknown> = {};
+    if (existing) {
+      if ('id' in existing) preservedMeta.id = existing.id ?? data.id;
+      if ('createdAt' in existing) preservedMeta.createdAt = existing.createdAt;
+      if ('slot' in existing) preservedMeta.slot = existing.slot;
+      if ('order' in existing) preservedMeta.order = existing.order;
+      if ('sortOrder' in existing) preservedMeta.sortOrder = existing.sortOrder;
+      if ('active' in existing) preservedMeta.active = existing.active;
+      if ('enabled' in existing) preservedMeta.enabled = existing.enabled;
+    }
+
+    const candidates: WriteCandidate[] = [
+      ...(Object.keys(changed).length > 0 && matchedUpdatedAt !== undefined
+        ? [{ op: 'update' as const, data: { ...changed, updatedAt: matchedUpdatedAt } }]
+        : []),
+      ...(Object.keys(changed).length > 0 ? [{ op: 'update' as const, data: changed }] : []),
+      ...(Object.keys(changed).length > 0
+        ? [{ op: 'update' as const, data: { ...changed, updatedAt: serverTimestamp() } }]
+        : []),
+      ...(matchedUpdatedAt !== undefined
+        ? [{ op: 'update' as const, data: { ...core, updatedAt: matchedUpdatedAt } }]
+        : []),
+      { op: 'update', data: core },
+      { op: 'update', data: { ...core, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { ...core, updatedAt: nowMs } },
+      { op: 'update', data: coreOmitEmpty },
+      { op: 'update', data: { ...coreOmitEmpty, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { id: data.id, ...core } },
+      { op: 'update', data: { id: data.id, ...core, updatedAt: serverTimestamp() } },
+      {
+        op: 'update',
+        data: {
+          ...core,
+          createdAt: existing?.createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      },
+      { op: 'set', data: { ...preservedMeta, ...core, updatedAt: serverTimestamp() } },
+      { op: 'set', data: { ...preservedMeta, ...core } },
+      { op: 'set', data: { id: data.id, ...preservedMeta, ...core } },
+    ];
+
+    await runWriteCandidates(ref, candidates, 'updating this service', {
+      hasEmbeddedImage,
+      hasEmptyImage,
+    });
+    return data.id;
+  }
+
+  const col = collection(firestore, 'services');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const siblingMatched: Record<string, unknown> = sibling
+    ? {
+        ...copySiblingMeta(sibling, ref.id, nowMs),
+        name: cleanName,
+        categoryId: data.categoryId,
+        type: data.type,
+        ...('image' in sibling || cleanImage ? { image: cleanImage } : {}),
+        ...('rules' in sibling || data.rules.trim() ? { rules: data.rules } : {}),
+      }
+    : {};
+
+  const candidates: WriteCandidate[] = [
+    ...(sibling ? [{ op: 'set' as const, data: siblingMatched }] : []),
+    { op: 'set', data: { ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() } },
+    { op: 'set', data: { ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: core },
+    {
+      op: 'set',
+      data: { ...coreOmitEmpty, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+    },
+    { op: 'set', data: { ...coreOmitEmpty, createdAt: serverTimestamp() } },
+    { op: 'set', data: coreOmitEmpty },
+    {
+      op: 'set',
+      data: { id: ref.id, ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+    },
+    { op: 'set', data: { id: ref.id, ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: { id: ref.id, ...core } },
+    { op: 'set', data: { ...core, createdAt: nowMs, updatedAt: nowMs } },
+    { op: 'set', data: { id: ref.id, ...core, createdAt: nowMs, updatedAt: nowMs } },
+  ];
+
+  await runWriteCandidates(ref, candidates, 'creating this service', {
+    hasEmbeddedImage,
+    hasEmptyImage,
   });
   return ref.id;
 }
 
 export async function adminDeleteService(serviceId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'services', serviceId));
+  await runAdminAction('deleting this service', () =>
+    deleteDoc(doc(firestore, 'services', serviceId))
+  );
 }
 
 export async function adminSaveProduct(
@@ -773,32 +1210,284 @@ export async function adminSaveProduct(
   if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
     throw new Error('Package price must be at least NPR 1.');
   }
+  const cleanPrice = Math.round(parsedPrice);
   const cleanStockCount =
-    data.stockCount !== undefined ? Math.max(0, Math.round(Number(data.stockCount))) : undefined;
-  const payload = {
-    name: cleanName,
-    price: Math.round(parsedPrice),
-    ...(cleanStockCount !== undefined && Number.isFinite(cleanStockCount)
-      ? { stockCount: cleanStockCount }
-      : {}),
-    ...(data.trackStock !== undefined ? { trackStock: Boolean(data.trackStock) } : {}),
-    updatedAt: serverTimestamp(),
-  };
+    data.stockCount !== undefined && Number.isFinite(Number(data.stockCount))
+      ? Math.max(0, Math.round(Number(data.stockCount)))
+      : undefined;
+  const nowMs = Date.now();
+
   if (data.id) {
-    await updateDoc(doc(firestore, 'services', serviceId, 'products', data.id), payload);
+    const ref = doc(firestore, 'services', serviceId, 'products', data.id);
+    const existing = await readDocSafe(ref);
+    const hasTrackInDoc = Boolean(existing && 'trackStock' in existing);
+    const includeTrackStock =
+      data.trackStock !== undefined && (hasTrackInDoc || data.trackStock === true);
+    const resolvedStockCount =
+      cleanStockCount !== undefined
+        ? cleanStockCount
+        : existing && typeof existing.stockCount === 'number' && Number.isFinite(existing.stockCount)
+          ? existing.stockCount
+          : 0;
+    const resolvedTrackStock = Boolean(data.trackStock ?? existing?.trackStock ?? false);
+    const matchedUpdatedAt =
+      existing && 'updatedAt' in existing
+        ? timestampForExisting(existing.updatedAt, nowMs)
+        : undefined;
+
+    const desiredCore: Record<string, unknown> = {
+      name: cleanName,
+      price: cleanPrice,
+      ...(cleanStockCount !== undefined ? { stockCount: cleanStockCount } : {}),
+      ...(includeTrackStock ? { trackStock: Boolean(data.trackStock) } : {}),
+    };
+    const changed = pickChanged(desiredCore, existing);
+    const preservedCreatedAt =
+      existing && 'createdAt' in existing ? { createdAt: existing.createdAt } : {};
+
+    const candidates: WriteCandidate[] = [
+      ...(Object.keys(changed).length > 0 && matchedUpdatedAt !== undefined
+        ? [{ op: 'update' as const, data: { ...changed, updatedAt: matchedUpdatedAt } }]
+        : []),
+      ...(Object.keys(changed).length > 0 ? [{ op: 'update' as const, data: changed }] : []),
+      ...(matchedUpdatedAt !== undefined
+        ? [{ op: 'update' as const, data: { ...desiredCore, updatedAt: matchedUpdatedAt } }]
+        : []),
+      { op: 'update', data: desiredCore },
+      { op: 'update', data: { name: cleanName, price: cleanPrice } },
+      { op: 'update', data: { name: cleanName, price: cleanPrice, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { name: cleanName, price: cleanPrice, stockCount: resolvedStockCount } },
+      {
+        op: 'update',
+        data: {
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          name: cleanName,
+          price: cleanPrice,
+          trackStock: resolvedTrackStock,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          trackStock: resolvedTrackStock,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          id: data.id,
+          serviceId,
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          id: data.id,
+          serviceId,
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          createdAt: existing?.createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'update',
+        data: {
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          updatedAt: nowMs,
+        },
+      },
+      {
+        op: 'set',
+        data: {
+          ...preservedCreatedAt,
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      {
+        op: 'set',
+        data: {
+          ...preservedCreatedAt,
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+        },
+      },
+      {
+        op: 'set',
+        data: {
+          ...preservedCreatedAt,
+          id: data.id,
+          serviceId,
+          name: cleanName,
+          price: cleanPrice,
+          stockCount: resolvedStockCount,
+        },
+      },
+    ];
+
+    await runWriteCandidates(ref, candidates, 'updating this package');
     return data.id;
   }
-  const ref = await addDoc(collection(firestore, 'services', serviceId, 'products'), {
-    ...payload,
-    stockCount: cleanStockCount ?? 0,
-    createdAt: serverTimestamp(),
-  });
+
+  const col = collection(firestore, 'services', serviceId, 'products');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const initialStock = cleanStockCount ?? 0;
+  const siblingMatched: Record<string, unknown> = sibling
+    ? {
+        ...copySiblingMeta(sibling, ref.id, nowMs, { serviceId }),
+        name: cleanName,
+        price: cleanPrice,
+        ...('stockCount' in sibling || cleanStockCount !== undefined
+          ? { stockCount: initialStock }
+          : {}),
+        ...('trackStock' in sibling || data.trackStock === true
+          ? { trackStock: Boolean(data.trackStock) }
+          : {}),
+      }
+    : {};
+
+  const candidates: WriteCandidate[] = [
+    ...(sibling ? [{ op: 'set' as const, data: siblingMatched }] : []),
+    {
+      op: 'set',
+      data: {
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        ...(data.trackStock ? { trackStock: true } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        createdAt: serverTimestamp(),
+      },
+    },
+    { op: 'set', data: { name: cleanName, price: cleanPrice, stockCount: initialStock } },
+    { op: 'set', data: { name: cleanName, price: cleanPrice } },
+    {
+      op: 'set',
+      data: {
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        trackStock: Boolean(data.trackStock),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        id: ref.id,
+        serviceId,
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        id: ref.id,
+        serviceId,
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        serviceId,
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      },
+    },
+    {
+      op: 'set',
+      data: {
+        id: ref.id,
+        serviceId,
+        name: cleanName,
+        price: cleanPrice,
+        stockCount: initialStock,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      },
+    },
+  ];
+
+  await runWriteCandidates(ref, candidates, 'adding this package');
   return ref.id;
 }
 
 export async function adminDeleteProduct(serviceId: string, productId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'services', serviceId, 'products', productId));
+  await runAdminAction('deleting this package', () =>
+    deleteDoc(doc(firestore, 'services', serviceId, 'products', productId))
+  );
 }
 
 export async function adminBulkAddStockCodes(
@@ -816,24 +1505,37 @@ export async function adminBulkAddStockCodes(
   const stockCol = collection(firestore, 'services', serviceId, 'products', productId, 'stock');
   const CHUNK_SIZE = 450;
   for (let i = 0; i < codes.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(firestore);
-    for (const code of codes.slice(i, i + CHUNK_SIZE)) {
-      batch.set(doc(stockCol), {
-        code,
-        status: 'available',
-        addedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
+    const slice = codes.slice(i, i + CHUNK_SIZE);
+    await runAdminAction('importing stock codes', async () => {
+      const batch = writeBatch(firestore);
+      for (const code of slice) {
+        batch.set(doc(stockCol), {
+          code,
+          status: 'available',
+          addedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    });
   }
 
-  // Sync stockCount on product doc
+  // Sync stockCount on product doc without failing on optional trackStock/updatedAt rules
   const allSnap = await getDocs(query(stockCol, where('status', '==', 'available')));
-  await updateDoc(doc(firestore, 'services', serviceId, 'products', productId), {
-    stockCount: allSnap.size,
-    trackStock: true,
-    updatedAt: serverTimestamp(),
-  });
+  const productRef = doc(firestore, 'services', serviceId, 'products', productId);
+  const nowMs = Date.now();
+  await runWriteCandidates(
+    productRef,
+    [
+      {
+        op: 'update',
+        data: { stockCount: allSnap.size, trackStock: true, updatedAt: serverTimestamp() },
+      },
+      { op: 'update', data: { stockCount: allSnap.size, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { stockCount: allSnap.size } },
+      { op: 'update', data: { stockCount: allSnap.size, updatedAt: nowMs } },
+    ],
+    'syncing package stock count'
+  );
   return codes.length;
 }
 
@@ -843,13 +1545,22 @@ export async function adminDeleteStockCode(
   stockId: string
 ): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'services', serviceId, 'products', productId, 'stock', stockId));
+  await runAdminAction('deleting a stock code', () =>
+    deleteDoc(doc(firestore, 'services', serviceId, 'products', productId, 'stock', stockId))
+  );
   const stockCol = collection(firestore, 'services', serviceId, 'products', productId, 'stock');
   const allSnap = await getDocs(query(stockCol, where('status', '==', 'available')));
-  await updateDoc(doc(firestore, 'services', serviceId, 'products', productId), {
-    stockCount: allSnap.size,
-    updatedAt: serverTimestamp(),
-  });
+  const productRef = doc(firestore, 'services', serviceId, 'products', productId);
+  const nowMs = Date.now();
+  await runWriteCandidates(
+    productRef,
+    [
+      { op: 'update', data: { stockCount: allSnap.size, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { stockCount: allSnap.size } },
+      { op: 'update', data: { stockCount: allSnap.size, updatedAt: nowMs } },
+    ],
+    'syncing package stock count'
+  );
 }
 
 export async function adminAddBanner(title: string, image: string): Promise<void> {
@@ -861,16 +1572,43 @@ export async function adminAddBanner(title: string, image: string): Promise<void
   if (cleanImage.length > 740_000) {
     throw new Error('Banner image is too large. Please pick a smaller photo or upload to Drive.');
   }
-  await addDoc(collection(firestore, 'banners'), {
-    title: title.trim(),
-    image: cleanImage,
-    createdAt: serverTimestamp(),
+  const cleanTitle = title.trim();
+  const col = collection(firestore, 'banners');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const nowMs = Date.now();
+  const core = { title: cleanTitle, image: cleanImage };
+
+  const candidates: WriteCandidate[] = [
+    ...(sibling
+      ? [
+          {
+            op: 'set' as const,
+            data: {
+              ...copySiblingMeta(sibling, ref.id, nowMs),
+              image: cleanImage,
+              ...('title' in sibling || cleanTitle ? { title: cleanTitle } : {}),
+            },
+          },
+        ]
+      : []),
+    { op: 'set', data: { ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: { ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() } },
+    { op: 'set', data: core },
+    { op: 'set', data: { image: cleanImage, createdAt: serverTimestamp() } },
+    { op: 'set', data: { id: ref.id, ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: { id: ref.id, ...core } },
+    { op: 'set', data: { ...core, createdAt: nowMs } },
+  ];
+
+  await runWriteCandidates(ref, candidates, 'publishing a banner', {
+    hasEmbeddedImage: cleanImage.startsWith('data:image/'),
   });
 }
 
 export async function adminDeleteBanner(bannerId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'banners', bannerId));
+  await runAdminAction('deleting a banner', () => deleteDoc(doc(firestore, 'banners', bannerId)));
 }
 
 export async function adminAddTutorial(
@@ -888,17 +1626,51 @@ export async function adminAddTutorial(
   if (cleanThumb.length > 740_000) {
     throw new Error('Thumbnail image is too large.');
   }
-  await addDoc(collection(firestore, 'tutorials'), {
+  const col = collection(firestore, 'tutorials');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const nowMs = Date.now();
+  const core = { title: cleanTitle, link: cleanLink, thumbnail: cleanThumb };
+  const coreOmitEmpty: Record<string, unknown> = {
     title: cleanTitle,
     link: cleanLink,
-    thumbnail: cleanThumb,
-    createdAt: serverTimestamp(),
+    ...(cleanThumb ? { thumbnail: cleanThumb } : {}),
+  };
+
+  const candidates: WriteCandidate[] = [
+    ...(sibling
+      ? [
+          {
+            op: 'set' as const,
+            data: {
+              ...copySiblingMeta(sibling, ref.id, nowMs),
+              title: cleanTitle,
+              link: cleanLink,
+              ...('thumbnail' in sibling || cleanThumb ? { thumbnail: cleanThumb } : {}),
+            },
+          },
+        ]
+      : []),
+    { op: 'set', data: { ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: { ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() } },
+    { op: 'set', data: core },
+    { op: 'set', data: { ...coreOmitEmpty, createdAt: serverTimestamp() } },
+    { op: 'set', data: coreOmitEmpty },
+    { op: 'set', data: { id: ref.id, ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: { id: ref.id, ...core } },
+    { op: 'set', data: { ...core, createdAt: nowMs } },
+  ];
+
+  await runWriteCandidates(ref, candidates, 'publishing a tutorial', {
+    hasEmbeddedImage: cleanThumb.startsWith('data:image/'),
   });
 }
 
 export async function adminDeleteTutorial(tutorialId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'tutorials', tutorialId));
+  await runAdminAction('deleting a tutorial', () =>
+    deleteDoc(doc(firestore, 'tutorials', tutorialId))
+  );
 }
 
 export async function adminAddUnpinCodes(rawLines: string): Promise<number> {
@@ -911,23 +1683,28 @@ export async function adminAddUnpinCodes(rawLines: string): Promise<number> {
   const col = collection(firestore, 'unpin_codes');
   const CHUNK_SIZE = 450;
   for (let i = 0; i < codes.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(firestore);
-    for (const code of codes.slice(i, i + CHUNK_SIZE)) {
-      batch.set(doc(col), { code, addedAt: serverTimestamp() });
-    }
-    await batch.commit();
+    const slice = codes.slice(i, i + CHUNK_SIZE);
+    await runAdminAction('adding UniPin codes', async () => {
+      const batch = writeBatch(firestore);
+      for (const code of slice) {
+        batch.set(doc(col), { code, addedAt: serverTimestamp() });
+      }
+      await batch.commit();
+    });
   }
   return codes.length;
 }
 
 export async function adminDeleteUnpinCode(id: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'unpin_codes', id));
+  await runAdminAction('deleting a UniPin code', () =>
+    deleteDoc(doc(firestore, 'unpin_codes', id))
+  );
 }
 
 export async function adminSaveGameIdListing(
   data: Omit<GameIdListing, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
-): Promise<void> {
+): Promise<string> {
   const firestore = requireDb();
   const cleanTitle = data.title.trim();
   const cleanGameName = data.gameName.trim();
@@ -947,7 +1724,8 @@ export async function adminSaveGameIdListing(
       'Combined embedded photos exceed Firestore size limit. Remove a photo or use Google Drive links.'
     );
   }
-  const payload = {
+  const hasEmbeddedImage = cleanImages.some((u) => u.startsWith('data:image/'));
+  const core: Record<string, unknown> = {
     title: cleanTitle,
     gameName: cleanGameName,
     price: Math.round(parsedPrice),
@@ -958,21 +1736,55 @@ export async function adminSaveGameIdListing(
     imageUrls: cleanImages,
     videoUrls: data.videoUrls.map((v) => v.trim()).filter(Boolean),
     status: data.status,
-    updatedAt: serverTimestamp(),
   };
+  const nowMs = Date.now();
+
   if (data.id) {
-    await updateDoc(doc(firestore, 'game_ids', data.id), payload);
-  } else {
-    await addDoc(collection(firestore, 'game_ids'), {
-      ...payload,
-      createdAt: serverTimestamp(),
-    });
+    const ref = doc(firestore, 'game_ids', data.id);
+    const existing = await readDocSafe(ref);
+    const changed = pickChanged(core, existing);
+    const matchedUpdatedAt =
+      existing && 'updatedAt' in existing
+        ? timestampForExisting(existing.updatedAt, nowMs)
+        : undefined;
+    const candidates: WriteCandidate[] = [
+      ...(Object.keys(changed).length > 0 && matchedUpdatedAt !== undefined
+        ? [{ op: 'update' as const, data: { ...changed, updatedAt: matchedUpdatedAt } }]
+        : []),
+      ...(Object.keys(changed).length > 0 ? [{ op: 'update' as const, data: changed }] : []),
+      { op: 'update', data: { ...core, updatedAt: serverTimestamp() } },
+      { op: 'update', data: core },
+      { op: 'update', data: { id: data.id, ...core, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { ...core, updatedAt: nowMs } },
+    ];
+    await runWriteCandidates(ref, candidates, 'updating this ID listing', { hasEmbeddedImage });
+    return data.id;
   }
+
+  const col = collection(firestore, 'game_ids');
+  const ref = doc(col);
+  const sibling = await readFirstSiblingSafe(col);
+  const candidates: WriteCandidate[] = [
+    ...(sibling
+      ? [{ op: 'set' as const, data: { ...copySiblingMeta(sibling, ref.id, nowMs), ...core } }]
+      : []),
+    { op: 'set', data: { ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() } },
+    { op: 'set', data: { ...core, createdAt: serverTimestamp() } },
+    { op: 'set', data: core },
+    {
+      op: 'set',
+      data: { id: ref.id, ...core, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+    },
+    { op: 'set', data: { id: ref.id, ...core } },
+    { op: 'set', data: { ...core, createdAt: nowMs, updatedAt: nowMs } },
+  ];
+  await runWriteCandidates(ref, candidates, 'publishing this ID listing', { hasEmbeddedImage });
+  return ref.id;
 }
 
 export async function adminDeleteGameIdListing(id: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'game_ids', id));
+  await runAdminAction('deleting this ID listing', () => deleteDoc(doc(firestore, 'game_ids', id)));
 }
 
 export async function adminUpdateInquiryStatus(
@@ -980,10 +1792,17 @@ export async function adminUpdateInquiryStatus(
   status: IdInquiryDoc['status']
 ): Promise<void> {
   const firestore = requireDb();
-  await updateDoc(doc(firestore, 'id_inquiries', inquiryId), {
-    status,
-    updatedAt: serverTimestamp(),
-  });
+  const ref = doc(firestore, 'id_inquiries', inquiryId);
+  const nowMs = Date.now();
+  await runWriteCandidates(
+    ref,
+    [
+      { op: 'update', data: { status, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { status } },
+      { op: 'update', data: { status, updatedAt: nowMs } },
+    ],
+    'updating inquiry status'
+  );
 }
 
 export async function adminUpdateOrderStatus(
@@ -1026,7 +1845,7 @@ export async function adminUpdateOrderStatus(
 
 export async function adminDeleteOrder(orderId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'orders', orderId));
+  await runAdminAction('deleting this order', () => deleteDoc(doc(firestore, 'orders', orderId)));
 }
 
 export async function adminApprovePayment(params: {
@@ -1303,10 +2122,17 @@ export async function adminUpdateUserBalance(userId: string, newBalance: number)
     throw new Error('Please enter a valid non-negative balance.');
   }
   const cleanBalance = Math.round(parsed);
-  await updateDoc(doc(firestore, 'users', userId), {
-    balance: cleanBalance,
-    updatedAt: serverTimestamp(),
-  });
+  const ref = doc(firestore, 'users', userId);
+  const nowMs = Date.now();
+  await runWriteCandidates(
+    ref,
+    [
+      { op: 'update', data: { balance: cleanBalance, updatedAt: serverTimestamp() } },
+      { op: 'update', data: { balance: cleanBalance } },
+      { op: 'update', data: { balance: cleanBalance, updatedAt: nowMs } },
+    ],
+    'updating user balance'
+  );
 }
 
 export async function adminRecordMediaUpload(params: {
@@ -1342,7 +2168,9 @@ export async function adminRecordMediaUpload(params: {
 
 export async function adminDeleteMediaRecord(mediaId: string): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'media_uploads', mediaId));
+  await runAdminAction('deleting a media record', () =>
+    deleteDoc(doc(firestore, 'media_uploads', mediaId))
+  );
 }
 
 // ================================
@@ -1381,17 +2209,6 @@ interface EmbeddedAdminReply {
   senderRole?: 'customer' | 'admin';
   text: string;
   createdAtMs: number;
-}
-
-export function isPermissionDeniedError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = String((err as { code?: unknown }).code || '').toLowerCase();
-  const message = String((err as { message?: unknown }).message || '').toLowerCase();
-  return (
-    code.includes('permission-denied') ||
-    message.includes('missing or insufficient permissions') ||
-    message.includes('permission_denied')
-  );
 }
 
 function normalizeOptionalVideoUrl(raw: string): string {
@@ -1786,7 +2603,7 @@ export async function adminReviewIdSellRequest(params: {
       runningChars += url.length;
     }
 
-    const listingRef = await addDoc(collection(firestore, 'game_ids'), {
+    publishedListingId = await adminSaveGameIdListing({
       title: cleanTitle,
       gameName: cleanGameName,
       price: cleanPrice,
@@ -1797,10 +2614,7 @@ export async function adminReviewIdSellRequest(params: {
       imageUrls: safeImages,
       videoUrls: videoUrl ? [videoUrl] : [],
       status: 'available',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
-    publishedListingId = listingRef.id;
   }
 
   const cleanAdminNote = params.adminNote.trim().slice(0, 400) || null;

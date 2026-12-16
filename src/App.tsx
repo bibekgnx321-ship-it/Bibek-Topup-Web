@@ -31,9 +31,12 @@ export default function App() {
   const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    setTimeout(
+      () => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      },
+      type === 'error' ? 9500 : 4500
+    );
   }, []);
 
   const dismissToast = useCallback((id: string) => {

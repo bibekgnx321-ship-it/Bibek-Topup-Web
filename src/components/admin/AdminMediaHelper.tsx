@@ -307,6 +307,13 @@ export function MediaUrlField({
         />
       </div>
 
+      {isDataImage && (
+        <p className="text-[11px] text-[#94A3B8] leading-snug">
+          Embedded directly in Firestore. If your Firebase rules only allow https:// links, remove
+          this photo and use Connect Drive or paste an image URL.
+        </p>
+      )}
+
       {isImageField && value.trim() && !isDataImage && (
         <div className="flex items-center gap-2">
           <div className="w-12 h-12 rounded-lg overflow-hidden border border-[#282E42] bg-[#090B10] shrink-0">

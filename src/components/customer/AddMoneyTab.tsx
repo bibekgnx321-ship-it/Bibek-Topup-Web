@@ -21,7 +21,7 @@ import type {
   UserProfile,
   VideoSettings,
 } from '../../types';
-import { formatNpr, formatTimestamp } from '../../utils/format';
+import { formatNpr, formatTimestamp, maskFallbackEmail } from '../../utils/format';
 import {
   compressPaymentScreenshot,
   type CompressedScreenshot,
@@ -73,7 +73,9 @@ export function AddMoneyTab({
     e: React.ChangeEvent<HTMLInputElement>,
     setter: (s: CompressedScreenshot) => void
   ) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setCompressing(true);
     try {
@@ -84,12 +86,12 @@ export function AddMoneyTab({
       onToast('error', err instanceof Error ? err.message : 'Screenshot compression failed.');
     } finally {
       setCompressing(false);
-      e.target.value = '';
     }
   };
 
   const handleSubmitDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || compressing) return;
     const numericAmount = Number(amount);
     if (!Number.isFinite(numericAmount) || numericAmount < 10) {
       onToast('error', 'Minimum deposit amount is NPR 10.');
@@ -109,8 +111,7 @@ export function AddMoneyTab({
       await submitDepositWithProof({
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail:
-          userProfile?.email || user.email || `phone_${user.uid.slice(0, 8)}@bibektopup.local`,
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         userPhone: userProfile?.phone || user.phoneNumber || undefined,
         amount: numericAmount,
         method: method as DepositMethod,
@@ -128,15 +129,14 @@ export function AddMoneyTab({
   };
 
   const handleAttachDepositProof = async () => {
-    if (!uploadTargetDeposit || !modalShot) return;
+    if (modalBusy || compressing || !uploadTargetDeposit || !modalShot) return;
     setModalBusy(true);
     try {
       await attachDepositProof({
         depositId: uploadTargetDeposit.id,
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail:
-          userProfile?.email || user.email || `phone_${user.uid.slice(0, 8)}@bibektopup.local`,
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         userPhone: userProfile?.phone || user.phoneNumber || undefined,
         screenshot: modalShot,
       });

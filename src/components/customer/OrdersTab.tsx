@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { attachOrderPaymentProof } from '../../services/firestoreService';
 import type { AdminPaymentNumbers, OrderDoc, UserProfile } from '../../types';
-import { formatNpr, formatTimestamp } from '../../utils/format';
+import { formatNpr, formatTimestamp, maskFallbackEmail } from '../../utils/format';
 import {
   compressPaymentScreenshot,
   type CompressedScreenshot,
@@ -71,7 +71,9 @@ export function OrdersTab({
   };
 
   const handlePickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setCompressing(true);
     try {
@@ -82,13 +84,12 @@ export function OrdersTab({
       onToast('error', err instanceof Error ? err.message : 'Compression failed.');
     } finally {
       setCompressing(false);
-      e.target.value = '';
     }
   };
 
   const handleSubmitOrderProof = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!proofModalOrder || !modalShot) return;
+    if (submitting || compressing || !proofModalOrder || !modalShot) return;
     if (modalTrxId.trim().length < 4) {
       onToast('error', 'Please enter your eSewa Transaction ID.');
       return;
@@ -99,8 +100,7 @@ export function OrdersTab({
         orderId: proofModalOrder.id,
         userId: user.uid,
         userName: userProfile?.name || user.displayName || 'Customer',
-        userEmail:
-          userProfile?.email || user.email || `phone_${user.uid.slice(0, 8)}@bibektopup.local`,
+        userEmail: userProfile?.email || user.email || maskFallbackEmail(user.uid),
         userPhone: userProfile?.phone || user.phoneNumber || undefined,
         trxId: modalTrxId,
         screenshot: modalShot,

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Edit3,
   KeyRound,
   Plus,
@@ -142,6 +143,17 @@ export function AdminCatalogPanel({
   const [svcRules, setSvcRules] = useState('');
   const [savingService, setSavingService] = useState(false);
 
+  const validCategoryId = categories.some((c) => c.id === svcCategoryId)
+    ? svcCategoryId
+    : categories[0]?.id || '';
+  const reusableServiceIcons = Array.from(
+    new Set(
+      services
+        .map((s) => (s.image || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+    )
+  ).slice(0, 8);
+
   // Selected service for Package & Stock Code management
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
   const effectiveServiceId = services.some((s) => s.id === selectedServiceId)
@@ -224,7 +236,7 @@ export function AdminCatalogPanel({
         id: editingServiceId || undefined,
         name: svcName.trim(),
         image: normalizedImage,
-        categoryId: svcCategoryId || categories[0]?.id || '',
+        categoryId: validCategoryId,
         type: svcType,
         rules: svcRules,
       });
@@ -263,11 +275,17 @@ export function AdminCatalogPanel({
     setSavingProduct(true);
     try {
       const wasEditing = Boolean(editingProductId);
+      const existingProd = editingProductId
+        ? products.find((p) => p.id === editingProductId)
+        : undefined;
+      const shouldSendTrackStock = editingProductId
+        ? existingProd?.trackStock !== undefined || prodTrackStock === true
+        : prodTrackStock === true;
       await adminSaveProduct(effectiveServiceId, {
         id: editingProductId || undefined,
         name: prodName.trim(),
         price: Math.round(parsedPrice),
-        trackStock: prodTrackStock,
+        ...(shouldSendTrackStock ? { trackStock: prodTrackStock } : {}),
       });
       resetProductForm();
       onToast('success', wasEditing ? 'Package updated.' : 'Package added.');
@@ -458,13 +476,39 @@ export function AdminCatalogPanel({
                   onToast={onToast}
                   driveLabel="Upload to Drive"
                 />
+                {reusableServiceIcons.length > 0 && (
+                  <div className="mt-2 flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] text-[#94A3B8]">Reuse icon:</span>
+                    {reusableServiceIcons.map((iconUrl) => (
+                      <button
+                        key={iconUrl}
+                        type="button"
+                        onClick={() => setSvcImage(iconUrl)}
+                        title="Use this existing service icon URL"
+                        aria-label="Reuse existing service icon"
+                        className={`w-8 h-8 rounded-lg overflow-hidden border transition-colors ${
+                          svcImage.trim() === iconUrl
+                            ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]'
+                            : 'border-[#282E42] hover:border-[#F59E0B]'
+                        }`}
+                      >
+                        <SafeImage
+                          src={iconUrl}
+                          alt="Existing service icon"
+                          className="w-full h-full object-cover"
+                          dark
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-[#94A3B8] mb-1">Category</label>
                   <select
-                    value={svcCategoryId || categories[0]?.id || ''}
+                    value={validCategoryId}
                     onChange={(e) => setSvcCategoryId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-[#282E42] text-xs text-[#F8FAFC]"
                   >
@@ -653,7 +697,11 @@ export function AdminCatalogPanel({
                     disabled={savingProduct}
                     className="sm:col-span-2 py-2 rounded-xl bg-[#F59E0B] text-[#090B10] text-xs font-bold hover:bg-amber-400 disabled:opacity-50 inline-flex items-center justify-center gap-1"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    {editingProductId ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
                     <span>{savingProduct ? '...' : editingProductId ? 'Save' : 'Add'}</span>
                   </button>
                 </form>

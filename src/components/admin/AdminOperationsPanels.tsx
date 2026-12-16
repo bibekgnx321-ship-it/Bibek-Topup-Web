@@ -312,23 +312,70 @@ export function AdminSettingsPanel({
       return;
     }
 
+    const nextVideo = { ...vid, howToAddMoney: vid.howToAddMoney.trim() };
+    const nextPay = {
+      esewa: pay.esewa.trim(),
+      khalti: pay.khalti.trim(),
+      imepay: pay.imepay.trim(),
+    };
+
+    const genChanged = (
+      [
+        'siteName',
+        'logoUrl',
+        'notice',
+        'appLink',
+        'whatsapp',
+        'telegram',
+        'facebook',
+        'youtube',
+        'promoImageUrl',
+        'promoImageLink',
+        'autoPayEnabled',
+      ] as const
+    ).some((k) => normalizedGen[k] !== settings[k]);
+    const vidChanged = nextVideo.howToAddMoney !== (videoSettings.howToAddMoney || '');
+    const payChanged =
+      nextPay.esewa !== (paymentNumbers.esewa || '') ||
+      nextPay.khalti !== (paymentNumbers.khalti || '') ||
+      nextPay.imepay !== (paymentNumbers.imepay || '');
+
+    const saveAll = !genChanged && !vidChanged && !payChanged;
+    const tasks: Array<{ label: string; run: () => Promise<void> }> = [];
+    if (saveAll || genChanged) {
+      tasks.push({ label: 'General settings', run: () => adminSaveGeneralSettings(normalizedGen) });
+    }
+    if (saveAll || vidChanged) {
+      tasks.push({ label: 'Video settings', run: () => adminSaveVideoSettings(nextVideo) });
+    }
+    if (saveAll || payChanged) {
+      tasks.push({ label: 'Payment numbers', run: () => adminSavePaymentNumbers(nextPay) });
+    }
+
     setSaving(true);
     try {
-      await Promise.all([
-        adminSaveGeneralSettings(normalizedGen),
-        adminSaveVideoSettings({
-          ...vid,
-          howToAddMoney: vid.howToAddMoney.trim(),
-        }),
-        adminSavePaymentNumbers({
-          esewa: pay.esewa.trim(),
-          khalti: pay.khalti.trim(),
-          imepay: pay.imepay.trim(),
-        }),
-      ]);
-      onToast('success', 'All storefront, payment & video settings saved!');
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to save settings.');
+      const results = await Promise.allSettled(tasks.map((t) => t.run()));
+      const failed: Array<{ label: string; reason: string }> = [];
+      results.forEach((res, idx) => {
+        if (res.status === 'rejected') {
+          failed.push({
+            label: tasks[idx].label,
+            reason:
+              res.reason instanceof Error ? res.reason.message : 'Failed to save.',
+          });
+        }
+      });
+
+      if (failed.length === 0) {
+        onToast('success', 'Settings saved!');
+      } else if (failed.length < tasks.length) {
+        onToast(
+          'error',
+          `Some settings saved, but ${failed.map((f) => f.label).join(', ')} failed: ${failed[0].reason}`
+        );
+      } else {
+        onToast('error', failed[0].reason);
+      }
     } finally {
       setSaving(false);
     }
