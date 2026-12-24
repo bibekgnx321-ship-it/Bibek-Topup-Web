@@ -1,14 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertCircle,
   ArrowLeft,
+  Award,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Heart,
   ImagePlus,
   Loader2,
   Lock,
   QrCode,
   Search,
   ShieldCheck,
+  Swords,
+  Trophy,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -24,6 +34,10 @@ import type {
   UserProfile,
 } from '../../types';
 import { formatNpr, maskFallbackEmail } from '../../utils/format';
+import {
+  lookupFreeFirePlayer,
+  type FreeFirePlayerInfo,
+} from '../../utils/freeFireLookup';
 import { compressPaymentScreenshot, type CompressedScreenshot } from '../../utils/imageCompress';
 import { OfficialEsewaQrCard, SafeImage } from '../common/BrandAndHelpers';
 
@@ -51,8 +65,11 @@ export function TopUpDetailView({
   const { products, loading } = useServiceProducts(service.id);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [playerId, setPlayerId] = useState('');
-  const [checkedPlayerName, setCheckedPlayerName] = useState<string | null>(null);
+  const [checkedPlayer, setCheckedPlayer] = useState<FreeFirePlayerInfo | null>(null);
+  const [uidError, setUidError] = useState<string | null>(null);
+  const [showUidDetails, setShowUidDetails] = useState(true);
   const [checkingUid, setCheckingUid] = useState(false);
+  const lookupAbortRef = useRef<AbortController | null>(null);
 
   const [paymentMode, setPaymentMode] = useState<'Wallet' | 'eSewa QR'>('Wallet');
   const [trxId, setTrxId] = useState('');
@@ -62,10 +79,20 @@ export function TopUpDetailView({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    lookupAbortRef.current?.abort();
+    lookupAbortRef.current = null;
     setSelectedProductId(null);
-    setCheckedPlayerName(null);
+    setCheckedPlayer(null);
+    setUidError(null);
+    setCheckingUid(false);
     setShowConfirmModal(false);
   }, [service.id]);
+
+  useEffect(() => {
+    return () => {
+      lookupAbortRef.current?.abort();
+    };
+  }, []);
 
   const balance = userProfile?.balance ?? 0;
   const effectiveProduct =
@@ -82,31 +109,37 @@ export function TopUpDetailView({
   const handleCheckPlayerName = async () => {
     const cleanUid = playerId.trim();
     if (!cleanUid) {
+      setUidError('Please enter your Player UID first.');
       onToast('error', 'Please enter your Player UID first.');
       return;
     }
+
+    lookupAbortRef.current?.abort();
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
+
     setCheckingUid(true);
-    setCheckedPlayerName(null);
+    setCheckedPlayer(null);
+    setUidError(null);
     try {
-      const resp = await fetch(
-        `https://bhauxinfo2.vercel.app/bhau?uid=${encodeURIComponent(cleanUid)}&region=BD`
-      );
-      if (!resp.ok) throw new Error('Player lookup failed.');
-      const json = (await resp.json()) as {
-        basicInfo?: { nickname?: string };
-        nickname?: string;
-      };
-      const nick = json.basicInfo?.nickname || json.nickname;
-      if (nick) {
-        setCheckedPlayerName(nick);
-        onToast('success', `Player found: ${nick}`);
-      } else {
-        onToast('info', 'No player nickname returned for this UID.');
-      }
-    } catch {
-      onToast('error', 'Could not verify Player UID right now. You can still place your order.');
+      const info = await lookupFreeFirePlayer(cleanUid, controller.signal);
+      if (controller.signal.aborted) return;
+      setCheckedPlayer(info);
+      setShowUidDetails(true);
+      onToast('success', `Player verified: ${info.name}`);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not verify Player UID right now. You can still place your order.';
+      setUidError(msg);
+      onToast('error', msg);
     } finally {
-      setCheckingUid(false);
+      if (lookupAbortRef.current === controller) {
+        lookupAbortRef.current = null;
+        setCheckingUid(false);
+      }
     }
   };
 
@@ -346,19 +379,35 @@ export function TopUpDetailView({
 
           {/* STEP 2: Player UID (hidden for code services) */}
           {service.type !== 'code' && (
-            <section className="rounded-2xl bg-white border border-[#E2E8F0] p-5 space-y-3">
-              <h2 className="text-base font-bold text-[#0F172A]">
-                2. Enter Player UID
-              </h2>
+            <section className="rounded-2xl bg-white border border-[#E2E8F0] p-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#0F172A]">
+                  2. Enter Player UID
+                </h2>
+                <span className="text-[11px] font-medium text-[#475569]">
+                  8–11 digits
+                </span>
+              </div>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
                   type="text"
+                  inputMode="numeric"
                   value={playerId}
                   onChange={(e) => {
+                    lookupAbortRef.current?.abort();
+                    lookupAbortRef.current = null;
+                    setCheckingUid(false);
                     setPlayerId(e.target.value);
-                    setCheckedPlayerName(null);
+                    setCheckedPlayer(null);
+                    setUidError(null);
                   }}
-                  placeholder="Enter Player ID / UID"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCheckPlayerName();
+                    }
+                  }}
+                  placeholder="Enter Free Fire UID (e.g. 8674177274)"
                   className="flex-1 px-4 py-2.5 rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] font-mono text-sm text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
                 />
                 <button
@@ -372,13 +421,206 @@ export function TopUpDetailView({
                   ) : (
                     <Search className="w-4 h-4" />
                   )}
-                  <span>Check Player Name</span>
+                  <span>{checkingUid ? 'Checking...' : 'Check UID'}</span>
                 </button>
               </div>
-              {checkedPlayerName && (
-                <div className="rounded-xl bg-[#10B981]/10 border border-[#10B981]/30 px-3.5 py-2 text-xs font-semibold text-[#047857] flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>Verified Player Name: {checkedPlayerName}</span>
+
+              {uidError && (
+                <div className="rounded-xl bg-[#E11D48]/10 border border-[#E11D48]/30 px-3.5 py-2.5 text-xs font-medium text-[#be123c] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{uidError}</span>
+                </div>
+              )}
+
+              {checkedPlayer && (
+                <div className="rounded-xl bg-[#10B981]/5 border border-[#10B981]/35 overflow-hidden">
+                  <div className="px-4 py-3 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ShieldCheck className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-[#047857] uppercase tracking-wide">
+                          Verified Player
+                        </p>
+                        <p className="text-base font-bold text-[#0F172A] break-words leading-snug">
+                          {checkedPlayer.name}
+                        </p>
+                        <p className="text-xs font-mono text-[#475569] mt-0.5">
+                          UID: {checkedPlayer.uid}
+                          {(checkedPlayer.region || checkedPlayer.regionName) && (
+                            <span className="font-sans">
+                              {' '}
+                              · {checkedPlayer.regionFlag ? `${checkedPlayer.regionFlag} ` : ''}
+                              {checkedPlayer.regionName || checkedPlayer.region}
+                              {checkedPlayer.region && checkedPlayer.regionName
+                                ? ` (${checkedPlayer.region})`
+                                : ''}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowUidDetails((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#10B981]/30 text-[11px] font-semibold text-[#047857] hover:bg-[#10B981]/10 whitespace-nowrap shrink-0"
+                    >
+                      <span>{showUidDetails ? 'Hide' : 'Details'}</span>
+                      {showUidDetails ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {showUidDetails && (
+                    <div className="px-4 pb-3.5 pt-2.5 border-t border-[#10B981]/20 space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {checkedPlayer.level !== undefined && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Award className="w-3 h-3 text-[#0284C7]" />
+                              Level
+                            </span>
+                            <span className="font-mono text-sm font-bold text-[#0F172A] tabular-nums">
+                              {checkedPlayer.level}
+                            </span>
+                          </div>
+                        )}
+
+                        {checkedPlayer.likes !== undefined && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Heart className="w-3 h-3 text-[#E11D48]" />
+                              Likes
+                            </span>
+                            <span className="font-mono text-sm font-bold text-[#0F172A] tabular-nums">
+                              {checkedPlayer.likes.toLocaleString('en-US')}
+                            </span>
+                          </div>
+                        )}
+
+                        {checkedPlayer.honorScore !== undefined && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <ShieldCheck className="w-3 h-3 text-[#10B981]" />
+                              Honor Score
+                            </span>
+                            <span className="font-mono text-sm font-bold text-[#0F172A] tabular-nums">
+                              {checkedPlayer.honorScore}
+                            </span>
+                          </div>
+                        )}
+
+                        {checkedPlayer.brTier && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Trophy className="w-3 h-3 text-[#F59E0B]" />
+                              BR Rank
+                            </span>
+                            <span className="text-xs font-bold text-[#0F172A] block leading-snug mt-0.5">
+                              {checkedPlayer.brTier}
+                              {checkedPlayer.brPoints !== undefined
+                                ? ` · ${checkedPlayer.brPoints.toLocaleString('en-US')}`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+
+                        {checkedPlayer.csTier && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Swords className="w-3 h-3 text-[#0284C7]" />
+                              CS Rank
+                            </span>
+                            <span className="text-xs font-bold text-[#0F172A] block leading-snug mt-0.5">
+                              {checkedPlayer.csTier}
+                              {checkedPlayer.csPoints !== undefined
+                                ? ` · ${checkedPlayer.csPoints.toLocaleString('en-US')}`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+
+                        {checkedPlayer.guildName && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Users className="w-3 h-3 text-[#0F172A]" />
+                              Guild
+                            </span>
+                            <span className="text-xs font-bold text-[#0F172A] block truncate mt-0.5">
+                              {checkedPlayer.guildName}
+                            </span>
+                            {(checkedPlayer.guildLevel !== undefined ||
+                              checkedPlayer.guildMembers !== undefined) && (
+                              <span className="text-[10px] font-mono text-[#475569] block">
+                                {checkedPlayer.guildLevel !== undefined
+                                  ? `Lvl ${checkedPlayer.guildLevel}`
+                                  : ''}
+                                {checkedPlayer.guildLevel !== undefined &&
+                                checkedPlayer.guildMembers !== undefined
+                                  ? ' · '
+                                  : ''}
+                                {checkedPlayer.guildMembers !== undefined
+                                  ? `${checkedPlayer.guildMembers}${
+                                      checkedPlayer.guildCapacity !== undefined
+                                        ? `/${checkedPlayer.guildCapacity}`
+                                        : ''
+                                    }`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {checkedPlayer.createdAt && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Calendar className="w-3 h-3 text-[#475569]" />
+                              Created
+                            </span>
+                            <span className="text-xs font-semibold text-[#0F172A] block mt-0.5">
+                              {checkedPlayer.createdAt}
+                            </span>
+                            {checkedPlayer.accountAgeYears !== undefined &&
+                              checkedPlayer.accountAgeYears > 0 && (
+                                <span className="text-[10px] font-mono text-[#475569] block">
+                                  {checkedPlayer.accountAgeYears} yrs old
+                                </span>
+                              )}
+                          </div>
+                        )}
+
+                        {checkedPlayer.lastLogin && (
+                          <div className="rounded-lg bg-white border border-[#E2E8F0] px-3 py-2">
+                            <span className="text-[11px] text-[#475569] flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-[#475569]" />
+                              Last Login
+                            </span>
+                            <span className="text-xs font-semibold text-[#0F172A] block mt-0.5">
+                              {checkedPlayer.lastLogin}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {(checkedPlayer.signature || checkedPlayer.releaseVersion) && (
+                        <div className="rounded-lg bg-white/80 border border-[#E2E8F0] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
+                          {checkedPlayer.signature && (
+                            <span className="italic break-words min-w-0">
+                              &ldquo;{checkedPlayer.signature}&rdquo;
+                            </span>
+                          )}
+                          {checkedPlayer.releaseVersion && (
+                            <span className="font-mono font-semibold text-[#0F172A] shrink-0">
+                              {checkedPlayer.releaseVersion}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -446,6 +688,14 @@ export function TopUpDetailView({
                   <span className="text-[#475569]">Package</span>
                   <span className="font-semibold text-[#0F172A]">{effectiveProduct.name}</span>
                 </div>
+                {service.type !== 'code' && checkedPlayer && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#475569] shrink-0">Player Name</span>
+                    <span className="font-semibold text-[#047857] text-right truncate">
+                      {checkedPlayer.name}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-[#475569]">Current Wallet</span>
                   <span className="font-mono font-bold text-[#0F172A] tabular-nums">
@@ -604,10 +854,20 @@ export function TopUpDetailView({
                 <span className="font-semibold text-[#0F172A]">{effectiveProduct.name}</span>
               </div>
               {service.type !== 'code' && (
-                <div className="flex justify-between">
-                  <span className="text-[#475569]">Player UID</span>
-                  <span className="font-mono font-semibold text-[#0F172A]">{playerId}</span>
-                </div>
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-[#475569]">Player UID</span>
+                    <span className="font-mono font-semibold text-[#0F172A]">{playerId}</span>
+                  </div>
+                  {checkedPlayer && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#475569] shrink-0">Player Name</span>
+                      <span className="font-semibold text-[#047857] text-right truncate">
+                        {checkedPlayer.name}
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
               <div className="flex justify-between">
                 <span className="text-[#475569]">TrxID</span>
